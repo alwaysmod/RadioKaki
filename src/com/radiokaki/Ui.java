@@ -1,9 +1,11 @@
 package com.radiokaki;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
@@ -174,6 +176,7 @@ final class Ui {
         b.setPadding(pad, pad, pad, pad);
         b.setContentDescription(label);
         b.setLayoutParams(Ui.size(dp(size), dp(size)));
+        Motion.press(b, .88f);
         return b;
     }
 
@@ -186,6 +189,8 @@ final class Ui {
                 ripple(gradient(size / 2), size / 2));
         b.setElevation(dp(8));
         glow(b, CYAN);
+        b.setImageDrawable(new Motion.PlayPause(context.getDrawable(R.drawable.ic_play),
+                context.getDrawable(R.drawable.ic_pause)));
         return b;
     }
 
@@ -221,14 +226,73 @@ final class Ui {
     }
 
     static final class Cover extends ImageView {
+        private static final long FADE_MS = 350;
+        private Drawable old;  // The picture being faded out
+        private Matrix oldMatrix;
+        private ValueAnimator fade;
+        private float shown = 1;
+
         Cover(Context context) {
             super(context);
+        }
+
+        /** Changes the picture with {@code set}, fading from the one before. */
+        void fadeTo(Runnable set) {
+            if (fade != null) fade.cancel();
+            Drawable before = getDrawable();
+            Matrix matrix = new Matrix(getImageMatrix());
+            set.run();
+            old = null;
+            shown = 1;
+            if (before == null || before == getDrawable() || !Motion.visible(this)) return;
+            old = before;
+            oldMatrix = matrix;
+            shown = 0;
+            fade = ValueAnimator.ofFloat(0, 1).setDuration(FADE_MS);
+            fade.addUpdateListener(a -> {
+                shown = (float) a.getAnimatedValue();
+                if (shown >= 1) old = null;
+                invalidate();
+            });
+            fade.start();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (old == null) {
+                super.onDraw(canvas);
+                return;
+            }
+            int save = canvas.save();
+            canvas.concat(oldMatrix);
+            old.draw(canvas);
+            canvas.restoreToCount(save);
+            save = canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), Math.round(shown * 255));
+            super.onDraw(canvas);
+            canvas.restoreToCount(save);
         }
     }
 
     /** Deep charcoal with soft cyan and violet light at the edges. */
     static final class Backdrop extends FrameLayout {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        private int tint;  // Light taken from the cover
+        private ValueAnimator tinting;
+
+        /** Slowly changes the extra light to this colour; transparent for none. */
+        void tint(int color) {
+            if (tinting != null) tinting.cancel();
+            // Fading in or out keeps the hue, without passing through black.
+            int from = Color.alpha(tint) == 0 ? color & 0x00FFFFFF : tint;
+            int to = Color.alpha(color) == 0 ? tint & 0x00FFFFFF : color;
+            tinting = ValueAnimator.ofArgb(from, to).setDuration(900);
+            tinting.addUpdateListener(a -> {
+                tint = (int) a.getAnimatedValue();
+                invalidate();
+            });
+            tinting.start();
+        }
 
         Backdrop(Context context) {
             super(context);
@@ -242,6 +306,7 @@ final class Ui {
             light(canvas, -.05f * w, -.03f * h, r, 0x2922D3EE);
             light(canvas, 1.08f * w, .3f * h, r, 0x268B5CF6);
             light(canvas, .5f * w, 1.14f * h, r, 0x1422D3EE);
+            if (Color.alpha(tint) > 0) light(canvas, .8f * w, .22f * h, r, tint);
         }
 
         private void light(Canvas canvas, float x, float y, float radius, int color) {
@@ -295,7 +360,8 @@ final class Ui {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float density;
         private final boolean knob;
-        private float fraction;
+        private long start, duration;  // Of the song, as wall-clock milliseconds
+        private boolean moving;
 
         Progress(Context context, boolean knob) {
             super(context);
@@ -303,8 +369,11 @@ final class Ui {
             density = context.getResources().getDisplayMetrics().density;
         }
 
-        void set(float fraction) {
-            this.fraction = Math.max(0, Math.min(1, fraction));
+        /** Follows the song by itself while {@code moving}. */
+        void set(long start, long duration, boolean moving) {
+            this.start = start;
+            this.duration = duration;
+            this.moving = moving;
             invalidate();
         }
 
@@ -316,7 +385,10 @@ final class Ui {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0x1AFFFFFF);
             canvas.drawRoundRect(inset, y - half, inset + w, y + half, half, half, paint);
-            float end = inset + w * fraction;
+            float fraction = duration <= 0 ? 0
+                    : (float) (System.currentTimeMillis() - start) / duration;
+            float end = inset + w * Math.max(0, Math.min(1, fraction));
+            if (moving && fraction < 1) postInvalidateDelayed(50);
             paint.setColor(-1);
             paint.setShader(new LinearGradient(inset, 0, inset + w, 0, CYAN, VIOLET,
                     Shader.TileMode.CLAMP));

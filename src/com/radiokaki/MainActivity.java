@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
@@ -24,7 +25,9 @@ import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
@@ -46,6 +49,9 @@ import java.util.concurrent.Executors;
 
 /** Three screens in the Obsidian style: stations, now playing and recently played. */
 public class MainActivity extends Activity {
+    /** Opens the app and starts the update. */
+    static final String UPDATE = "com.radiokaki.UPDATE";
+
     private static final int BLUETOOTH = 1;  // Permission request
     private static final String PREFS = "settings";
     private static final String AUTOPLAY = "autoplay";  // Station id; absent when off.
@@ -75,6 +81,14 @@ public class MainActivity extends Activity {
     private String filter = "All";
 
     private final View[] screens = new View[3];
+    private Ui.Backdrop backdrop;
+    // What the covers show, so that they only fade when it changes.
+    private Bitmap shownImage;
+    private int shownLogo, shownChannel;
+
+    private Updater updater;
+    private UpdateBanner banner;
+    private TextView check;
 
     // Home
     private TextView autoplay;
@@ -136,6 +150,7 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         ui = new Ui(this);
+        updater = Updater.of(this);
         widthDp = getResources().getConfiguration().screenWidthDp;
         heightDp = getResources().getConfiguration().screenHeightDp;
         if (saved != null) {
@@ -143,7 +158,7 @@ public class MainActivity extends Activity {
             filter = saved.getString("filter", "All");
         }
 
-        Ui.Backdrop root = new Ui.Backdrop(this);
+        Ui.Backdrop root = backdrop = new Ui.Backdrop(this);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             applyInsets(v, insets);
             return insets;
@@ -157,6 +172,7 @@ public class MainActivity extends Activity {
 
         // Not on rotation, or when restored.
         autoplayPending = saved == null && fromIcon(getIntent());
+        if (saved == null) handle(getIntent());
 
         browser = new MediaBrowser(this, new ComponentName(this, RadioService.class),
                 new MediaBrowser.ConnectionCallback() {
@@ -181,10 +197,36 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        handle(intent);
         if (!fromIcon(intent)) return;
         autoplayPending = true;
         MediaController c = getMediaController();
         if (c != null) startAutoplay(c);  // Otherwise it starts once connected.
+    }
+
+    /** The update notification's "Update" button. */
+    private void handle(Intent intent) {
+        // Not when reopened from the recent apps, which repeats the old intent.
+        if (UPDATE.equals(intent.getAction())
+                && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            show(HOME);
+            updater.update();
+        }
+    }
+
+    private void showUpdate() {
+        banner.refresh();
+        Updater.Check found = updater.check;
+        check.setText(found == Updater.Check.RUNNING ? "Checking\u2026"
+                : found == Updater.Check.LATEST ? "You have the latest version."
+                : found == Updater.Check.FAILED ? "Couldn\u2019t check for updates."
+                : "Check for updates");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updater.resume();  // Back from allowing installs.
     }
 
     /** Opened from the app icon: not the notification or Recents. */
@@ -212,6 +254,10 @@ public class MainActivity extends Activity {
         super.onStart();
         started = true;
         browser.connect();
+        updater.listen(this::showUpdate);
+        updater.visible(screen == HOME);
+        updater.check(false);
+        showUpdate();
         prefs().registerOnSharedPreferenceChangeListener(settings);
         fillGrid();
         tick.run();
@@ -222,12 +268,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         started = false;
+        updater.visible(false);
+        updater.listen(null);
         prefs().unregisterOnSharedPreferenceChangeListener(settings);
         main.removeCallbacksAndMessages(null);
         MediaController c = getMediaController();
         if (c != null) c.unregisterCallback(updates);
         setMediaController(null);
         browser.disconnect();
+        for (TextView t : new TextView[] {heroBadge, npBadge, onAirBadge}) Motion.pulse(t, false);
         super.onStop();
     }
 
@@ -246,9 +295,46 @@ public class MainActivity extends Activity {
     }
 
     private void show(int next) {
+        int previous = screen;
         screen = next;
-        for (int i = 0; i < screens.length; i++) {
-            screens[i].setVisibility(i == next ? View.VISIBLE : View.GONE);
+        updater.visible(started && next == HOME);
+        View in = screens[next], out = screens[previous];
+        boolean move = previous != next && Motion.visible(out);
+        for (View v : screens) {
+            v.animate().cancel();
+            if (v == in || (move && v == out)) continue;
+            v.setVisibility(View.GONE);
+        }
+        in.setVisibility(View.VISIBLE);
+        in.bringToFront();
+        if (move) {
+            // Deeper screens come in over the one before; going back reverses it.
+            boolean deeper = next > previous;
+            float width = out.getWidth(), height = out.getHeight();
+            // Now playing rises from the mini player; recently played comes from the side.
+            boolean sideways = Math.max(next, previous) == HISTORY;
+            in.setAlpha(0);
+            in.setTranslationX(sideways ? width * (deeper ? .35f : -.3f) : 0);
+            in.setTranslationY(!sideways && deeper ? height * .35f : 0);
+            float scale = !sideways && !deeper ? .95f : 1;
+            in.setScaleX(scale);
+            in.setScaleY(scale);
+            // The old screen clears first, so the two are not read on top of each other.
+            in.animate().alpha(1).translationX(0).translationY(0).scaleX(1).scaleY(1)
+                    .setStartDelay(Motion.SCREEN_MS / 4).setDuration(Motion.SCREEN_MS)
+                    .setInterpolator(new DecelerateInterpolator(1.5f));
+            out.animate().alpha(0).setStartDelay(0)
+                    .translationX(sideways ? width * (deeper ? -.3f : .35f) : 0)
+                    .translationY(!sideways && !deeper ? height * .35f : 0)
+                    .scaleX(!sideways && deeper ? .95f : 1).scaleY(!sideways && deeper ? .95f : 1)
+                    .setDuration(Motion.SCREEN_MS / 2)
+                    .withEndAction(() -> out.setVisibility(View.GONE));
+        } else {
+            in.setAlpha(1);
+            in.setTranslationX(0);
+            in.setTranslationY(0);
+            in.setScaleX(1);
+            in.setScaleY(1);
         }
         main.removeCallbacks(pollHistory);
         if (next == HISTORY && started) pollHistory();
@@ -287,6 +373,11 @@ public class MainActivity extends Activity {
             page.addView(buttons, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 18, 0, 18, 24));
         }
 
+        banner = new UpdateBanner(this, ui, updater, wide, () -> startActivity(new Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + getPackageName()))));
+        page.addView(banner, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 18, 0, 18, 18));
+
         HorizontalScrollView chipScroll = new HorizontalScrollView(this);
         chipScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chipRow = ui.row();
@@ -298,9 +389,10 @@ public class MainActivity extends Activity {
             chip.setPadding(ui.dp(16), 0, ui.dp(16), 0);
             chip.setOnClickListener(v -> {
                 filter = name;
-                fillGrid();
+                glideGrid();
                 render();
             });
+            Motion.press(chip, .93f);
             chips.add(chip);
             chipRow.addView(chip, ui.margins(Ui.size(Ui.WRAP, ui.dp(40)), 0, 0, 8, 0));
         }
@@ -331,22 +423,23 @@ public class MainActivity extends Activity {
         page.addView(scroll, new LinearLayout.LayoutParams(Ui.MATCH, 0, 1));
 
         mini = miniPlayer();
-        page.addView(mini, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 20, 8, 20, 12));
+        mini.setVisibility(View.GONE);
+        page.addView(mini, Ui.size(Ui.MATCH, Ui.WRAP));
         return page;
     }
 
-    /** The version, and the link to the source. */
+    /** The version, a way to look for a newer one, and the link to the source. */
     private View footer() {
         LinearLayout footer = ui.column();
         footer.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView version = ui.body(13, 400, Ui.ink(.5f));
-        try {
-            version.setText("RadioKaki "
-                    + getPackageManager().getPackageInfo(getPackageName(), 0).versionName);
-        } catch (PackageManager.NameNotFoundException e) {
-            throw new AssertionError(e);  // This app is installed.
-        }
+        version.setText("RadioKaki " + updater.installed);
         footer.addView(version, Ui.size(Ui.WRAP, Ui.WRAP));
+        check = ui.body(14, 600, Ui.CYAN);
+        check.setText("Check for updates");
+        check.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), 0);
+        check.setOnClickListener(v -> updater.check(true));
+        footer.addView(check, Ui.size(Ui.WRAP, Ui.WRAP));
         String url = getString(R.string.github_url);
         TextView link = ui.body(14, 600, Ui.CYAN);
         link.setText(url);
@@ -390,6 +483,8 @@ public class MainActivity extends Activity {
         artBox.addView(heroArt, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
         heroPlay = ui.button(R.drawable.ic_play, "Play or pause", Ui.INK, 44, 17,
                 ui.ripple(ui.box(0xB30A101A, 0x40FFFFFF, 22), 22));
+        heroPlay.setImageDrawable(new Motion.PlayPause(getDrawable(R.drawable.ic_play),
+                getDrawable(R.drawable.ic_pause)));
         heroPlay.setOnClickListener(v -> toggle());
         artBox.addView(heroPlay,
                 new FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.CENTER));
@@ -405,6 +500,7 @@ public class MainActivity extends Activity {
             MediaController c = getMediaController();
             if (c != null) c.getTransportControls().playFromMediaId(s.id, null);
         });
+        Motion.press(card, .96f);
         LinearLayout top = ui.row();
         Ui.Cover art = ui.cover(14);
         art.setImageResource(logo(s));
@@ -465,6 +561,42 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Refills the grid, with the cards sliding from their old places to the new ones. */
+    private void glideGrid() {
+        float[][] from = new float[cards.length][];
+        for (int i = 0; i < cards.length; i++) {
+            cards[i].animate().cancel();
+            if (cards[i].getParent() == grid && Motion.visible(cards[i])) {
+                from[i] = new float[] {cards[i].getX(), cards[i].getY()};
+            }
+        }
+        fillGrid();
+        if (!Motion.visible(grid)) return;
+        grid.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                grid.getViewTreeObserver().removeOnPreDrawListener(this);
+                for (int i = 0; i < cards.length; i++) {
+                    View card = cards[i];
+                    if (card.getParent() != grid) continue;
+                    if (from[i] == null) {  // Newly shown
+                        card.setTranslationX(0);
+                        card.setTranslationY(0);
+                        card.setAlpha(0);
+                    } else {
+                        card.setTranslationX(from[i][0] - card.getLeft());
+                        card.setTranslationY(from[i][1] - card.getTop());
+                        card.setAlpha(1);
+                    }
+                    card.animate().translationX(0).translationY(0).alpha(1)
+                            .setDuration(Motion.SCREEN_MS)
+                            .setInterpolator(new DecelerateInterpolator(1.5f));
+                }
+                return true;
+            }
+        });
+    }
+
     private View miniPlayer() {
         LinearLayout bar = ui.row();
         bar.setBackground(ui.glass(22));
@@ -484,7 +616,15 @@ public class MainActivity extends Activity {
         miniPlay = ui.playButton(46);
         miniPlay.setOnClickListener(v -> toggle());
         bar.addView(miniPlay);
-        return bar;
+
+        // Room around the bar for the play button's glow, which would be cut off at its edges.
+        bar.setClipToPadding(false);
+        LinearLayout around = ui.column();
+        around.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(12));
+        around.setClipToPadding(false);
+        around.setClipChildren(false);
+        around.addView(bar, Ui.size(Ui.MATCH, Ui.WRAP));
+        return around;
     }
 
     // Now playing
@@ -498,17 +638,19 @@ public class MainActivity extends Activity {
         LinearLayout top = ui.row();
         ImageButton back = ui.iconButton(R.drawable.ic_back, "Back to stations");
         back.setOnClickListener(v -> show(HOME));
+        enlarge(back);
         top.addView(back);
         LinearLayout names = ui.column();
-        npStation = Ui.oneLine(ui.display(13));
+        npStation = Ui.oneLine(ui.display(25));
         Ui.spaced(npStation, .16f).setGravity(Gravity.CENTER);
         names.addView(npStation, Ui.size(Ui.MATCH, Ui.WRAP));
-        npStatus = Ui.oneLine(ui.body(11, 400, Ui.ink(.45f)));
+        npStatus = Ui.oneLine(ui.body(21, 400, Ui.ink(.45f)));
         npStatus.setGravity(Gravity.CENTER);
         names.addView(npStatus, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 0));
         top.addView(names, ui.margins(Ui.flex(), 10, 0, 10, 0));
         ImageButton recent = ui.iconButton(R.drawable.ic_clock, "Recently played");
         recent.setOnClickListener(v -> show(HISTORY));
+        enlarge(recent);
         top.addView(recent);
         page.addView(top);
 
@@ -523,22 +665,23 @@ public class MainActivity extends Activity {
         LinearLayout controls = ui.column();
         controls.setGravity(Gravity.CENTER_HORIZONTAL);
         npBadge = ui.liveBadge();
+        npBadge.setTextSize(TypedValue.COMPLEX_UNIT_PX, npBadge.getTextSize() * 1.9f);
         controls.addView(npBadge, Ui.size(Ui.WRAP, Ui.WRAP));
-        npTitle = ui.display(25);
+        npTitle = ui.display(48);
         npTitle.setGravity(Gravity.CENTER);
         npTitle.setMaxLines(2);
         controls.addView(npTitle, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 12, 0, 0));
-        npArtist = Ui.oneLine(ui.body(15, 400, Ui.ink(.58f)));
+        npArtist = Ui.oneLine(ui.body(29, 400, Ui.ink(.58f)));
         npArtist.setGravity(Gravity.CENTER);
-        controls.addView(npArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 7, 0, 12));
+        controls.addView(npArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 7, 0, 40));
 
         LinearLayout timing = ui.column();
         npProgress = new Ui.Progress(this, true);
         timing.addView(npProgress, Ui.size(Ui.MATCH, ui.dp(16)));
         LinearLayout labels = ui.row();
-        npElapsed = ui.body(11, 600, Ui.ink(.42f));
+        npElapsed = ui.body(21, 600, Ui.ink(.42f));
         labels.addView(npElapsed, Ui.flex());
-        npTotal = ui.body(11, 600, Ui.ink(.42f));
+        npTotal = ui.body(21, 600, Ui.ink(.42f));
         labels.addView(npTotal);
         timing.addView(labels);
         npTiming = timing;
@@ -549,27 +692,35 @@ public class MainActivity extends Activity {
 
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER);
-        npHeart = side(R.drawable.ic_heart, "Save station");
+        // Half as big again, or as much of that as the row has room for, as on phones.
+        int room = wide ? widthDp - art - 80 : widthDp - 36;
+        float scale = Math.max(1, Math.min(1.5f, (room - 50) / 266f));  // 266: five places
+        npHeart = side(R.drawable.ic_heart, "Save station", scale);
+        npHeart.setStateListAnimator(null);  // It pops instead.
         npHeart.setOnClickListener(v -> toggleSaved());
-        ImageButton previous = side(R.drawable.ic_prev, "Previous station");
+        ImageButton previous = side(R.drawable.ic_prev, "Previous station", scale);
         previous.setOnClickListener(v -> {
             MediaController c = getMediaController();
             if (c != null) c.getTransportControls().skipToPrevious();
         });
-        npPlay = ui.playButton(74);
+        npPlay = ui.playButton(74 * scale);
         npPlay.setOnClickListener(v -> toggle());
-        ImageButton next = side(R.drawable.ic_next, "Next station");
+        ImageButton next = side(R.drawable.ic_next, "Next station", scale);
         next.setOnClickListener(v -> {
             MediaController c = getMediaController();
             if (c != null) c.getTransportControls().skipToNext();
         });
-        ImageButton share = side(R.drawable.ic_share, "Share");
-        share.setOnClickListener(v -> share());
-        for (ImageButton b : new ImageButton[] {npHeart, previous, npPlay, next, share}) {
+        // Balances the heart, so that play stays in the middle.
+        View balance = new View(this);
+        balance.setLayoutParams(Ui.size(npHeart.getLayoutParams().width, 1));
+        for (View b : new View[] {npHeart, previous, npPlay, next, balance}) {
             row.addView(b);
             LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) b.getLayoutParams();
             p.setMargins(ui.dp(5), 0, ui.dp(5), 0);
         }
+        // The play button's glow reaches past the row.
+        row.setClipChildren(false);
+        controls.setClipChildren(false);
         controls.addView(row, Ui.size(Ui.MATCH, Ui.WRAP));
 
         controls.addView(lastPlayed(), ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 16, 0, 0));
@@ -604,15 +755,15 @@ public class MainActivity extends Activity {
         lastArt = ui.cover(13);
         row.addView(lastArt, Ui.size(ui.dp(46), ui.dp(46)));
         LinearLayout text = ui.column();
-        TextView tag = ui.body(9, 800, Ui.CYAN);
+        TextView tag = ui.body(17, 800, Ui.CYAN);
         Ui.spaced(tag, .15f).setText("Last played");
         text.addView(tag);
-        lastTitle = Ui.oneLine(ui.body(14, 600, Ui.INK));
+        lastTitle = Ui.oneLine(ui.body(27, 600, Ui.INK));
         text.addView(lastTitle, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 0));
-        lastArtist = Ui.oneLine(ui.body(12, 400, Ui.ink(.5f)));
+        lastArtist = Ui.oneLine(ui.body(23, 400, Ui.ink(.5f)));
         text.addView(lastArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 4, 0, 0));
         row.addView(text, ui.margins(Ui.flex(), 12, 0, 10, 0));
-        lastTime = ui.body(12, 600, Ui.ink(.6f));
+        lastTime = ui.body(23, 600, Ui.ink(.6f));
         row.addView(lastTime);
         row.addView(ui.icon(R.drawable.ic_chev, Ui.ink(.6f)),
                 ui.margins(Ui.size(ui.dp(15), ui.dp(15)), 6, 0, 0, 0));
@@ -621,18 +772,18 @@ public class MainActivity extends Activity {
 
     private void showLastPlayed(Station station, NowPlaying song) {
         String key = station.id + (song == null ? "" : song.title + '\n' + song.artist);
-        lastTitle.setText(song == null ? "Recently played" : song.title);
-        lastArtist.setText(song == null ? station.name : song.artist);
+        Motion.text(lastTitle, song == null ? "Recently played" : song.title);
+        Motion.text(lastArtist, song == null ? station.name : song.artist);
         lastTime.setText(song == null || song.start <= 0 ? "" : clock().format(new Date(song.start)));
         if (key.equals(lastShown)) return;  // Its cover is already there.
         lastShown = key;
-        lastArt.setImageResource(logo(station));
+        lastArt.fadeTo(() -> lastArt.setImageResource(logo(station)));
         if (song == null) return;
         network.execute(() -> {
             Bitmap cover = Artwork.find(song.title, song.artist);
             runOnUiThread(() -> {
                 if (!key.equals(lastShown)) return;
-                if (cover != null) lastArt.setImageBitmap(cover);
+                if (cover != null) lastArt.fadeTo(() -> lastArt.setImageBitmap(cover));
                 else if (!Artwork.known(song.title, song.artist)) lastShown = "";  // Try again.
             });
         });
@@ -644,8 +795,17 @@ public class MainActivity extends Activity {
                 Locale.getDefault());
     }
 
-    private ImageButton side(int drawable, String label) {
-        return ui.button(drawable, label, Ui.ink(.62f), 48, 26, ui.ripple(ui.fill(0, 24), 24));
+    private ImageButton side(int drawable, String label, float scale) {
+        int radius = Math.round(24 * scale);
+        return ui.button(drawable, label, Ui.ink(.62f), 48 * scale, 26 * scale,
+                ui.ripple(ui.fill(0, radius), radius));
+    }
+
+    /** Makes a top bar button of now playing half as big again. */
+    private void enlarge(ImageButton b) {
+        b.getLayoutParams().width = b.getLayoutParams().height = ui.dp(66);
+        int pad = ui.dp(19);
+        b.setPadding(pad, pad, pad, pad);
     }
 
     // Recently played
@@ -880,34 +1040,33 @@ public class MainActivity extends Activity {
         String line = hasSong ? title + " — " + artist : "Live radio";
         String meta = station.language + " · " + station.genre;
 
-        for (ImageView v : new ImageView[] {heroArt, miniArt, npArt, onAirArt}) {
-            if (image != null) v.setImageBitmap(image);
-            else v.setImageResource(logo(station));
-        }
-        channelArt.setImageResource(logo(station));
+        showCover(image, logo(station));
         for (ImageButton b : new ImageButton[] {heroPlay, miniPlay, npPlay}) {
-            b.setImageResource(active ? R.drawable.ic_pause : R.drawable.ic_play);
+            ((Motion.PlayPause) b.getDrawable()).set(active, Motion.visible(b));
         }
         for (Ui.Bars b : new Ui.Bars[] {heroBars, miniBars, npBars}) b.setMoving(playing);
-        for (TextView t : new TextView[] {heroBadge, npBadge, onAirBadge}) t.setText(badge);
+        for (TextView t : new TextView[] {heroBadge, npBadge, onAirBadge}) {
+            t.setText(badge);
+            Motion.pulse(t, state == PlaybackState.STATE_BUFFERING);
+        }
 
         heroName.setText(station.name);
         heroMeta.setText(meta);
-        heroSong.setText(line);
-        mini.setVisibility(state == PlaybackState.STATE_NONE ? View.GONE : View.VISIBLE);
+        Motion.text(heroSong, line);
+        showMini(state != PlaybackState.STATE_NONE);
         miniStation.setText(station.name + " · " + badge);
-        miniSong.setText(line);
+        Motion.text(miniSong, line);
         npStation.setText(station.name);
         npStatus.setText(meta);
-        npTitle.setText(title);
-        npArtist.setText(artist);
+        Motion.text(npTitle, title);
+        Motion.text(npArtist, artist);
         npHeart.setImageResource(saved().contains(station.id)
                 ? R.drawable.ic_heart_on : R.drawable.ic_heart);
         npHeart.setColorFilter(saved().contains(station.id) ? Ui.CYAN : Ui.ink(.62f));
         channelName.setText(station.name);
         channelMeta.setText(meta);
-        onAirTitle.setText(title);
-        onAirArtist.setText(artist);
+        Motion.text(onAirTitle, title);
+        Motion.text(onAirArtist, artist);
 
         renderCards();
         renderProgress();
@@ -916,15 +1075,53 @@ public class MainActivity extends Activity {
         if (started && screen != HOME && !station.id.equals(historyStation)) pollHistory();
     }
 
+    /** The song's cover, or the station logo, everywhere it appears. */
+    private void showCover(Bitmap image, int logo) {
+        if (shownChannel != logo) {
+            shownChannel = logo;
+            channelArt.fadeTo(() -> channelArt.setImageResource(logo));
+        }
+        // Every update brings a new copy of the picture, so compare the pixels.
+        if (image != null ? shownImage != null && image.sameAs(shownImage)
+                : shownImage == null && shownLogo == logo) {
+            return;
+        }
+        shownImage = image;
+        shownLogo = image == null ? logo : 0;
+        for (Ui.Cover v : new Ui.Cover[] {heroArt, miniArt, npArt, onAirArt}) {
+            v.fadeTo(() -> {
+                if (image != null) v.setImageBitmap(image);
+                else v.setImageResource(logo);
+            });
+        }
+        backdrop.tint(image == null ? Color.TRANSPARENT : Motion.tint(image));
+    }
+
+    /** The mini player slides up when a station is first chosen. */
+    private void showMini(boolean show) {
+        if (show == (mini.getVisibility() == View.VISIBLE)) return;
+        mini.animate().cancel();
+        mini.setVisibility(show ? View.VISIBLE : View.GONE);
+        boolean move = show && screens[HOME].isShown() && screens[HOME].isLaidOut();
+        mini.setTranslationY(move ? ui.dp(100) : 0);
+        if (move) {
+            mini.animate().translationY(0).setDuration(Motion.SCREEN_MS)
+                    .setInterpolator(new DecelerateInterpolator(1.5f));
+        }
+    }
+
     private void renderCards() {
         MediaController c = getMediaController();
         boolean chosen = state(c) != PlaybackState.STATE_NONE;
         Station playing = current();
         for (int i = 0; i < cards.length; i++) {
             boolean on = chosen && Station.ALL[i] == playing;
-            cards[i].setSelected(on);
-            cards[i].setBackground(ui.ripple(on ? ui.box(0x1422D3EE, 0x9922D3EE, 22)
-                    : ui.box(0x0DFFFFFF, 0x17FFFFFF, 22), 22));
+            // Only on change: a new background would cut off a ripple in progress.
+            if (cards[i].getBackground() == null || cards[i].isSelected() != on) {
+                cards[i].setSelected(on);
+                cards[i].setBackground(ui.ripple(on ? ui.box(0x1422D3EE, 0x9922D3EE, 22)
+                        : ui.box(0x0DFFFFFF, 0x17FFFFFF, 22), 22));
+            }
             NowPlaying song = songs[i];
             cardSongs[i].setText(song == null || !song.current(System.currentTimeMillis())
                     ? "Live radio" : song.title + " — " + song.artist);
@@ -944,9 +1141,9 @@ public class MainActivity extends Activity {
         onAirProgress.setVisibility(known ? View.VISIBLE : View.GONE);
         onAirTime.setText("");
         if (!known) return;
-        float fraction = (float) elapsed / duration;
-        npProgress.set(fraction);
-        onAirProgress.set(fraction);
+        boolean moving = isActive(state(c));
+        npProgress.set(start, duration, moving);
+        onAirProgress.set(start, duration, moving);
         npElapsed.setText(minutes(elapsed));
         npTotal.setText(minutes(duration));
         onAirTime.setText(minutes(elapsed));
@@ -987,18 +1184,6 @@ public class MainActivity extends Activity {
         else c.getTransportControls().play();
     }
 
-    private void share() {
-        MediaController c = getMediaController();
-        MediaMetadata m = c == null ? null : c.getMetadata();
-        Station station = current();
-        String text = m == null || m.getLong(RadioService.KEY_START) <= 0
-                ? "Listening to " + station.name
-                : "Listening to " + m.getString(MediaMetadata.METADATA_KEY_TITLE) + " by "
-                        + m.getString(MediaMetadata.METADATA_KEY_ARTIST) + " on " + station.name;
-        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
-                .setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null));
-    }
-
     private SharedPreferences prefs() {
         return getSharedPreferences(PREFS, MODE_PRIVATE);
     }
@@ -1010,7 +1195,10 @@ public class MainActivity extends Activity {
     private void toggleSaved() {
         Set<String> saved = new HashSet<>(saved());  // The stored set must not be modified.
         String id = current().id;
-        if (!saved.remove(id)) saved.add(id);
+        if (!saved.remove(id)) {
+            saved.add(id);
+            Motion.pop(npHeart);
+        }
         prefs().edit().putStringSet(SAVED, saved).apply();
         fillGrid();
         render();

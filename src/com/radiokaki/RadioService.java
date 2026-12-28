@@ -402,6 +402,7 @@ public class RadioService extends MediaBrowserService {
     // Now playing
 
     private void pollNowPlaying() {
+        Updater.of(this).check(false);  // Also looked for while playing.
         Station polled = station;
         network.execute(() -> {
             NowPlaying result = null;

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">RadioKaki</string>
-    <string name="github_url" translatable="false">https://github.com/alwaysmod/MediaKaki</string>
+    <string name="github_url" translatable="false">https://github.com/alwaysmod/RadioKaki</string>
+    <string name="update_url" translatable="false">https://api.github.com/repos/alwaysmod/RadioKaki/releases/latest</string>
 </resources>

@@ -16,6 +16,14 @@ This is an unofficial app, not affiliated with or endorsed by Mediacorp.
 2. Open the downloaded file. If Android asks, allow your browser to install unknown apps.
 3. Open RadioKaki and pick a station.
 
+## Updates
+
+RadioKaki asks GitHub once a day, when you open it or while a station plays, whether there is a
+newer release, and tells you with a banner or a silent notification. You can also use
+**Check for updates** at the bottom of the station list. Nothing is downloaded until you tap
+**Update**, and Android asks you to confirm the install. The first time, you also have to allow
+RadioKaki to install apps.
+
 ## Stations
 
 | Language | Stations |
