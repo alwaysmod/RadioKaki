@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- A pocket radio, in MediaKaki's colours. -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M44,45L68,31" />
+    <path android:pathData="M38,43h32a9,9 0,0 1,9 9v15a9,9 0,0 1,-9 9h-32a9,9 0,0 1,-9 -9v-15a9,9 0,0 1,9 -9z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="30" android:startY="40"
+                android:endX="78" android:endY="76"
+                android:startColor="#FF22D3EE" android:endColor="#FF8B5CF6" />
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FF0A0E16" android:pathData="M33.5,59.5a10.5,10.5 0,1 0,21 0a10.5,10.5 0,1 0,-21 0z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M40.5,59.5a3.5,3.5 0,1 0,7 0a3.5,3.5 0,1 0,-7 0z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M60,54h11M60,61h11M60,68h7" />
+</vector>

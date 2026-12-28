@@ -1,0 +1,1054 @@
+package com.radiokaki;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Paint;
+import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.browse.MediaBrowser;
+import android.media.session.MediaController;
+import android.media.session.PlaybackState;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.LruCache;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.widget.FrameLayout;
+import android.widget.GridLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Three screens in the Obsidian style: stations, now playing and recently played. */
+public class MainActivity extends Activity {
+    private static final int BLUETOOTH = 1;  // Permission request
+    private static final String PREFS = "settings";
+    private static final String AUTOPLAY = "autoplay";  // Station id; absent when off.
+    private static final String SAVED = "saved";        // Station ids
+    private static final String[] FILTERS = {"All", "Saved", "English", "Chinese", "Malay", "Tamil"};
+    private static final int HOME = 0, NOW = 1, HISTORY = 2;
+    private static final long CARDS_MS = 30_000;
+    private static final long HISTORY_MS = 15_000;
+    private static final int HISTORY_COUNT = 12;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService network = Executors.newFixedThreadPool(4);
+    private final NowPlaying[] songs = new NowPlaying[Station.ALL.length];  // For the cards
+
+    // Covers for the recently played list, one lookup at a time to go easy on Apple's API.
+    private final ExecutorService covers = Executors.newSingleThreadExecutor();
+    private final LruCache<String, Object> thumbs = new LruCache<>(60);  // NO_COVER or a Bitmap
+    private static final Object NO_COVER = new Object();
+    private final Set<String> loading = new HashSet<>();
+
+    private Ui ui;
+    private int widthDp, heightDp;
+    private MediaBrowser browser;
+    private boolean autoplayPending;
+    private boolean started;
+    private int screen = HOME;
+    private String filter = "All";
+
+    private final View[] screens = new View[3];
+
+    // Home
+    private TextView autoplay;
+    private final SharedPreferences.OnSharedPreferenceChangeListener settings = (p, key) -> {
+        if ("saved".equals(key)) {
+            fillGrid();
+            render();
+        }
+    };
+    private final List<TextView> chips = new ArrayList<>();
+    private Ui.Cover heroArt;
+    private TextView heroBadge, heroName, heroMeta, heroSong;
+    private Ui.Bars heroBars;
+    private ImageButton heroPlay;
+    private GridLayout grid;
+    private TextView emptyGrid;
+    private final View[] cards = new View[Station.ALL.length];
+    private final TextView[] cardSongs = new TextView[Station.ALL.length];
+    private View mini;
+    private Ui.Cover miniArt;
+    private TextView miniStation, miniSong;
+    private Ui.Bars miniBars;
+    private ImageButton miniPlay;
+
+    // Now playing
+    private TextView npStation, npStatus, npBadge, npTitle, npArtist, npElapsed, npTotal;
+    private TextView lastTitle, lastArtist, lastTime;
+    private Ui.Cover lastArt;
+    private String lastShown = "";  // The song in the last-played row
+    private Ui.Cover npArt;
+    private View npTiming;
+    private Ui.Progress npProgress;
+    private Ui.Bars npBars;
+    private ImageButton npPlay, npHeart;
+
+    // Recently played
+    private Ui.Cover channelArt, onAirArt;
+    private TextView channelName, channelMeta, onAirBadge, onAirTitle, onAirArtist, onAirTime;
+    private Ui.Progress onAirProgress;
+    private LinearLayout history;
+    private String historyStation = "";
+
+    private final MediaController.Callback updates = new MediaController.Callback() {
+        @Override public void onPlaybackStateChanged(PlaybackState state) { render(); }
+        @Override public void onMetadataChanged(MediaMetadata metadata) { render(); }
+    };
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            renderProgress();
+            main.postDelayed(this, 1000);
+        }
+    };
+    private final Runnable pollCards = this::pollCards;
+    private final Runnable pollHistory = this::pollHistory;
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        ui = new Ui(this);
+        widthDp = getResources().getConfiguration().screenWidthDp;
+        heightDp = getResources().getConfiguration().screenHeightDp;
+        if (saved != null) {
+            screen = saved.getInt("screen", HOME);
+            filter = saved.getString("filter", "All");
+        }
+
+        Ui.Backdrop root = new Ui.Backdrop(this);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            applyInsets(v, insets);
+            return insets;
+        });
+        screens[HOME] = home();
+        screens[NOW] = nowPlayingScreen();
+        screens[HISTORY] = historyScreen();
+        for (View v : screens) root.addView(v, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
+        setContentView(root);
+        show(screen);
+
+        // Not on rotation, or when restored.
+        autoplayPending = saved == null && fromIcon(getIntent());
+
+        browser = new MediaBrowser(this, new ComponentName(this, RadioService.class),
+                new MediaBrowser.ConnectionCallback() {
+                    @Override
+                    public void onConnected() {
+                        MediaController c = new MediaController(MainActivity.this,
+                                browser.getSessionToken());
+                        setMediaController(c);
+                        c.registerCallback(updates);
+                        render();
+                        startAutoplay(c);
+                    }
+                }, null);
+
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 0);
+        }
+    }
+
+    /** The icon was tapped while the app was still around, so onCreate does not run. */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (!fromIcon(intent)) return;
+        autoplayPending = true;
+        MediaController c = getMediaController();
+        if (c != null) startAutoplay(c);  // Otherwise it starts once connected.
+    }
+
+    /** Opened from the app icon: not the notification or Recents. */
+    private static boolean fromIcon(Intent intent) {
+        return Intent.ACTION_MAIN.equals(intent.getAction())
+                && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0;
+    }
+
+    /** Keeps content clear of the system bars; the backdrop runs underneath them. */
+    @SuppressWarnings("deprecation")
+    private void applyInsets(View v, WindowInsets insets) {
+        v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("screen", screen);
+        out.putString("filter", filter);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        started = true;
+        browser.connect();
+        prefs().registerOnSharedPreferenceChangeListener(settings);
+        fillGrid();
+        tick.run();
+        pollCards();
+        if (screen == HISTORY) pollHistory();
+    }
+
+    @Override
+    protected void onStop() {
+        started = false;
+        prefs().unregisterOnSharedPreferenceChangeListener(settings);
+        main.removeCallbacksAndMessages(null);
+        MediaController c = getMediaController();
+        if (c != null) c.unregisterCallback(updates);
+        setMediaController(null);
+        browser.disconnect();
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        network.shutdownNow();
+        covers.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (screen == HOME) super.onBackPressed();
+        else show(screen == HISTORY ? NOW : HOME);
+    }
+
+    private void show(int next) {
+        screen = next;
+        for (int i = 0; i < screens.length; i++) {
+            screens[i].setVisibility(i == next ? View.VISIBLE : View.GONE);
+        }
+        main.removeCallbacks(pollHistory);
+        if (next == HISTORY && started) pollHistory();
+        render();
+    }
+
+    // Home
+
+    private View home() {
+        LinearLayout page = ui.column();
+
+        LinearLayout header = ui.row();
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_logo);
+        header.addView(logo, Ui.size(ui.dp(54), ui.dp(50)));
+        TextView brand = Ui.oneLine(ui.display(34));
+        brand.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 34);  // MediaKaki's title size.
+        brand.setText("RadioKaki");
+        header.addView(brand, ui.margins(Ui.flex(), 14, 0, 9, 0));
+        // On a narrow screen the buttons go below the name, which would not fit beside them.
+        boolean wide = getResources().getConfiguration().screenWidthDp >= 700;
+        LinearLayout buttons = wide ? header : ui.row();
+        buttons.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        autoplay = Ui.oneLine(ui.body(12, 600, Ui.ink(.65f)));
+        autoplay.setGravity(Gravity.CENTER);
+        autoplay.setMinHeight(ui.dp(44));
+        autoplay.setPadding(ui.dp(15), 0, ui.dp(15), 0);
+        autoplay.setBackground(ui.glass(15));
+        autoplay.setOnClickListener(v -> chooseAutoplay());
+        buttons.addView(autoplay);
+        ImageButton bluetooth = ui.iconButton(R.drawable.ic_bluetooth, "Reconnect Bluetooth");
+        bluetooth.setOnClickListener(v -> reconnectBluetooth());
+        buttons.addView(bluetooth, ui.margins(Ui.size(ui.dp(44), ui.dp(44)), 8, 0, 0, 0));
+        page.addView(header, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 18, 12, 18, wide ? 24 : 16));  // As MediaKaki.
+        if (!wide) {
+            page.addView(buttons, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 18, 0, 18, 24));
+        }
+
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = ui.row();
+        chipRow.setPadding(ui.dp(18), 0, ui.dp(10), 0);
+        for (String name : FILTERS) {
+            TextView chip = ui.body(13, 600, Ui.ink(.6f));
+            chip.setText(name);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+            chip.setOnClickListener(v -> {
+                filter = name;
+                fillGrid();
+                render();
+            });
+            chips.add(chip);
+            chipRow.addView(chip, ui.margins(Ui.size(Ui.WRAP, ui.dp(40)), 0, 0, 8, 0));
+        }
+        chipScroll.addView(chipRow);
+        page.addView(chipScroll);
+
+        LinearLayout body = ui.column();
+        body.setPadding(ui.dp(18), ui.dp(14), ui.dp(18), ui.dp(4));
+        // Short, wide screens such as car displays go straight to the stations.
+        View hero = hero();
+        if (heightDp >= 600) {
+            body.addView(hero, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 0, 0, 16));
+        }
+        TextView heading = ui.display(16);
+        heading.setText("Live stations");
+        body.addView(heading, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 0, 0, 11));
+        grid = new GridLayout(this);
+        body.addView(grid, Ui.size(Ui.MATCH, Ui.WRAP));
+        emptyGrid = ui.body(13, 400, Ui.ink(.55f));
+        emptyGrid.setText("No saved stations yet. Tap the heart while one is playing.");
+        body.addView(emptyGrid);
+        body.addView(footer(), ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 18, 0, 0));
+        for (int i = 0; i < cards.length; i++) cards[i] = card(i);
+        fillGrid();
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        page.addView(scroll, new LinearLayout.LayoutParams(Ui.MATCH, 0, 1));
+
+        mini = miniPlayer();
+        page.addView(mini, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 20, 8, 20, 12));
+        return page;
+    }
+
+    /** The version, and the link to the source. */
+    private View footer() {
+        LinearLayout footer = ui.column();
+        footer.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView version = ui.body(13, 400, Ui.ink(.5f));
+        try {
+            version.setText("RadioKaki "
+                    + getPackageManager().getPackageInfo(getPackageName(), 0).versionName);
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new AssertionError(e);  // This app is installed.
+        }
+        footer.addView(version, Ui.size(Ui.WRAP, Ui.WRAP));
+        String url = getString(R.string.github_url);
+        TextView link = ui.body(14, 600, Ui.CYAN);
+        link.setText(url);
+        link.setPaintFlags(link.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+        link.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
+        link.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(this, "No browser to open the link.", Toast.LENGTH_LONG).show();
+            }
+        });
+        footer.addView(link, Ui.size(Ui.WRAP, Ui.WRAP));
+        return footer;
+    }
+
+    private View hero() {
+        LinearLayout hero = ui.row();
+        hero.setBackground(ui.glass(24));
+        hero.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
+        hero.setOnClickListener(v -> show(NOW));
+
+        LinearLayout text = ui.column();
+        heroBadge = ui.liveBadge();
+        text.addView(heroBadge, Ui.size(Ui.WRAP, Ui.WRAP));
+        heroName = Ui.oneLine(ui.display(22));
+        text.addView(heroName, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 10, 0, 0));
+        heroMeta = Ui.oneLine(ui.body(11, 600, Ui.ink(.42f)));
+        Ui.spaced(heroMeta, .06f);
+        text.addView(heroMeta, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 12));
+        LinearLayout now = ui.row();
+        heroBars = new Ui.Bars(this, 3);
+        now.addView(heroBars, Ui.size(ui.dp(13), ui.dp(13)));
+        heroSong = Ui.oneLine(ui.body(13, 600, Ui.ink(.85f)));
+        now.addView(heroSong, ui.margins(Ui.flex(), 8, 0, 0, 0));
+        text.addView(now);
+        hero.addView(text, ui.margins(Ui.flex(), 0, 0, 14, 0));
+
+        FrameLayout artBox = new FrameLayout(this);
+        heroArt = ui.cover(24);
+        artBox.addView(heroArt, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
+        heroPlay = ui.button(R.drawable.ic_play, "Play or pause", Ui.INK, 44, 17,
+                ui.ripple(ui.box(0xB30A101A, 0x40FFFFFF, 22), 22));
+        heroPlay.setOnClickListener(v -> toggle());
+        artBox.addView(heroPlay,
+                new FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.CENTER));
+        hero.addView(artBox, Ui.size(ui.dp(104), ui.dp(104)));
+        return hero;
+    }
+
+    private View card(int i) {
+        Station s = Station.ALL[i];
+        LinearLayout card = ui.column();
+        card.setPadding(ui.dp(13), ui.dp(13), ui.dp(13), ui.dp(13));
+        card.setOnClickListener(v -> {
+            MediaController c = getMediaController();
+            if (c != null) c.getTransportControls().playFromMediaId(s.id, null);
+        });
+        LinearLayout top = ui.row();
+        Ui.Cover art = ui.cover(14);
+        art.setImageResource(logo(s));
+        top.addView(art, Ui.size(ui.dp(46), ui.dp(46)));
+        LinearLayout names = ui.column();
+        TextView name = ui.body(14, 600, Ui.INK);
+        name.setMaxLines(2);
+        name.setText(s.name);
+        names.addView(name);
+        TextView genre = Ui.oneLine(ui.body(10, 600, Ui.ink(.5f)));
+        Ui.spaced(genre, .08f).setText(s.language + " · " + s.genre);
+        names.addView(genre, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 4, 0, 0));
+        top.addView(names, ui.margins(Ui.flex(), 10, 0, 0, 0));
+        card.addView(top);
+        View rule = new View(this);
+        rule.setBackgroundColor(0x12FFFFFF);
+        card.addView(rule, ui.margins(Ui.size(Ui.MATCH, ui.dp(1)), 0, 11, 0, 10));
+        cardSongs[i] = Ui.oneLine(ui.body(12, 400, Ui.ink(.62f)));
+        card.addView(cardSongs[i]);
+        return card;
+    }
+
+    private void fillGrid() {
+        Set<String> saved = saved();
+        int columns = Math.max(2, (widthDp - 36) / 190);
+        grid.removeAllViews();
+        grid.setColumnCount(columns);
+        int shown = 0;
+        for (int i = 0; i < cards.length; i++) {
+            Station s = Station.ALL[i];
+            if (!filter.equals("All") && !filter.equals(s.language)
+                    && !(filter.equals("Saved") && saved.contains(s.id))) continue;
+            GridLayout.LayoutParams p = new GridLayout.LayoutParams(
+                    GridLayout.spec(shown / columns, GridLayout.FILL),
+                    GridLayout.spec(shown % columns, 1f));
+            p.width = 0;
+            int left = shown % columns == 0 ? 0 : ui.dp(6);
+            int right = shown % columns == columns - 1 ? 0 : ui.dp(6);
+            p.setMargins(left, 0, right, ui.dp(12));
+            grid.addView(cards[i], p);
+            shown++;
+        }
+        // Keeps a lone card at column width instead of stretching across the screen.
+        for (int i = shown; i < columns; i++) {
+            GridLayout.LayoutParams p = new GridLayout.LayoutParams(
+                    GridLayout.spec(0), GridLayout.spec(i, 1f));
+            p.width = 0;
+            p.height = 0;
+            grid.addView(new View(this), p);
+        }
+        emptyGrid.setVisibility(shown == 0 ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < chips.size(); i++) {
+            boolean on = FILTERS[i].equals(filter);
+            TextView chip = chips.get(i);
+            chip.setTextColor(on ? Ui.ON_ACCENT : Ui.ink(.6f));
+            chip.setBackground(ui.ripple(on ? ui.gradient(99)
+                    : ui.box(0x00000000, 0x17FFFFFF, 99), 99));
+        }
+    }
+
+    private View miniPlayer() {
+        LinearLayout bar = ui.row();
+        bar.setBackground(ui.glass(22));
+        bar.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        bar.setOnClickListener(v -> show(NOW));
+        miniArt = ui.cover(14);
+        bar.addView(miniArt, Ui.size(ui.dp(46), ui.dp(46)));
+        LinearLayout text = ui.column();
+        miniStation = Ui.oneLine(ui.body(10, 800, Ui.CYAN));
+        Ui.spaced(miniStation, .14f);
+        text.addView(miniStation);
+        miniSong = Ui.oneLine(ui.body(13, 600, Ui.INK));
+        text.addView(miniSong, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 0));
+        bar.addView(text, ui.margins(Ui.flex(), 12, 0, 12, 0));
+        miniBars = new Ui.Bars(this, 7);
+        bar.addView(miniBars, ui.margins(Ui.size(ui.dp(38), ui.dp(22)), 0, 0, 12, 0));
+        miniPlay = ui.playButton(46);
+        miniPlay.setOnClickListener(v -> toggle());
+        bar.addView(miniPlay);
+        return bar;
+    }
+
+    // Now playing
+
+    private View nowPlayingScreen() {
+        boolean wide = widthDp > heightDp;
+
+        LinearLayout page = ui.column();
+        page.setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(12));
+
+        LinearLayout top = ui.row();
+        ImageButton back = ui.iconButton(R.drawable.ic_back, "Back to stations");
+        back.setOnClickListener(v -> show(HOME));
+        top.addView(back);
+        LinearLayout names = ui.column();
+        npStation = Ui.oneLine(ui.display(13));
+        Ui.spaced(npStation, .16f).setGravity(Gravity.CENTER);
+        names.addView(npStation, Ui.size(Ui.MATCH, Ui.WRAP));
+        npStatus = Ui.oneLine(ui.body(11, 400, Ui.ink(.45f)));
+        npStatus.setGravity(Gravity.CENTER);
+        names.addView(npStatus, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 0));
+        top.addView(names, ui.margins(Ui.flex(), 10, 0, 10, 0));
+        ImageButton recent = ui.iconButton(R.drawable.ic_clock, "Recently played");
+        recent.setOnClickListener(v -> show(HISTORY));
+        top.addView(recent);
+        page.addView(top);
+
+        // Art sized to leave room for the controls; the page scrolls if they still don't fit.
+        int art = wide ? Math.min(heightDp - 140, widthDp / 2 - 60)
+                : Math.min(widthDp - 110, heightDp - 500);
+        art = Math.max(150, Math.min(art, 440));
+        npArt = ui.cover(34);
+        npArt.setElevation(ui.dp(28));
+        Ui.glow(npArt, Ui.CYAN);
+
+        LinearLayout controls = ui.column();
+        controls.setGravity(Gravity.CENTER_HORIZONTAL);
+        npBadge = ui.liveBadge();
+        controls.addView(npBadge, Ui.size(Ui.WRAP, Ui.WRAP));
+        npTitle = ui.display(25);
+        npTitle.setGravity(Gravity.CENTER);
+        npTitle.setMaxLines(2);
+        controls.addView(npTitle, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 12, 0, 0));
+        npArtist = Ui.oneLine(ui.body(15, 400, Ui.ink(.58f)));
+        npArtist.setGravity(Gravity.CENTER);
+        controls.addView(npArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 7, 0, 12));
+
+        LinearLayout timing = ui.column();
+        npProgress = new Ui.Progress(this, true);
+        timing.addView(npProgress, Ui.size(Ui.MATCH, ui.dp(16)));
+        LinearLayout labels = ui.row();
+        npElapsed = ui.body(11, 600, Ui.ink(.42f));
+        labels.addView(npElapsed, Ui.flex());
+        npTotal = ui.body(11, 600, Ui.ink(.42f));
+        labels.addView(npTotal);
+        timing.addView(labels);
+        npTiming = timing;
+        controls.addView(timing, Ui.size(Ui.MATCH, Ui.WRAP));
+
+        npBars = new Ui.Bars(this, 30);
+        controls.addView(npBars, ui.margins(Ui.size(Ui.MATCH, ui.dp(34)), 8, 10, 8, 12));
+
+        LinearLayout row = ui.row();
+        row.setGravity(Gravity.CENTER);
+        npHeart = side(R.drawable.ic_heart, "Save station");
+        npHeart.setOnClickListener(v -> toggleSaved());
+        ImageButton previous = side(R.drawable.ic_prev, "Previous station");
+        previous.setOnClickListener(v -> {
+            MediaController c = getMediaController();
+            if (c != null) c.getTransportControls().skipToPrevious();
+        });
+        npPlay = ui.playButton(74);
+        npPlay.setOnClickListener(v -> toggle());
+        ImageButton next = side(R.drawable.ic_next, "Next station");
+        next.setOnClickListener(v -> {
+            MediaController c = getMediaController();
+            if (c != null) c.getTransportControls().skipToNext();
+        });
+        ImageButton share = side(R.drawable.ic_share, "Share");
+        share.setOnClickListener(v -> share());
+        for (ImageButton b : new ImageButton[] {npHeart, previous, npPlay, next, share}) {
+            row.addView(b);
+            LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) b.getLayoutParams();
+            p.setMargins(ui.dp(5), 0, ui.dp(5), 0);
+        }
+        controls.addView(row, Ui.size(Ui.MATCH, Ui.WRAP));
+
+        controls.addView(lastPlayed(), ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 16, 0, 0));
+
+        LinearLayout content = wide ? ui.row() : ui.column();
+        content.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams artSize = Ui.size(ui.dp(art), ui.dp(art));
+        if (wide) {
+            content.addView(npArt, ui.margins(artSize, 14, 14, 30, 14));
+            content.addView(controls, Ui.flex());
+        } else {
+            content.addView(npArt, ui.margins(artSize, 0, 20, 0, 20));
+            content.addView(controls, Ui.size(Ui.MATCH, Ui.WRAP));
+        }
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipChildren(false);
+        scroll.addView(content);
+        page.addView(scroll, new LinearLayout.LayoutParams(Ui.MATCH, 0, 1));
+        return page;
+    }
+
+    /** The song before this one. Stations don't publish what comes next. */
+    private View lastPlayed() {
+        LinearLayout row = ui.row();
+        row.setBackground(ui.glass(20));
+        row.setPadding(ui.dp(12), ui.dp(10), ui.dp(14), ui.dp(10));
+        row.setOnClickListener(v -> show(HISTORY));
+        lastArt = ui.cover(13);
+        row.addView(lastArt, Ui.size(ui.dp(46), ui.dp(46)));
+        LinearLayout text = ui.column();
+        TextView tag = ui.body(9, 800, Ui.CYAN);
+        Ui.spaced(tag, .15f).setText("Last played");
+        text.addView(tag);
+        lastTitle = Ui.oneLine(ui.body(14, 600, Ui.INK));
+        text.addView(lastTitle, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 0));
+        lastArtist = Ui.oneLine(ui.body(12, 400, Ui.ink(.5f)));
+        text.addView(lastArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 4, 0, 0));
+        row.addView(text, ui.margins(Ui.flex(), 12, 0, 10, 0));
+        lastTime = ui.body(12, 600, Ui.ink(.6f));
+        row.addView(lastTime);
+        row.addView(ui.icon(R.drawable.ic_chev, Ui.ink(.6f)),
+                ui.margins(Ui.size(ui.dp(15), ui.dp(15)), 6, 0, 0, 0));
+        return row;
+    }
+
+    private void showLastPlayed(Station station, NowPlaying song) {
+        String key = station.id + (song == null ? "" : song.title + '\n' + song.artist);
+        lastTitle.setText(song == null ? "Recently played" : song.title);
+        lastArtist.setText(song == null ? station.name : song.artist);
+        lastTime.setText(song == null || song.start <= 0 ? "" : clock().format(new Date(song.start)));
+        if (key.equals(lastShown)) return;  // Its cover is already there.
+        lastShown = key;
+        lastArt.setImageResource(logo(station));
+        if (song == null) return;
+        network.execute(() -> {
+            Bitmap cover = Artwork.find(song.title, song.artist);
+            runOnUiThread(() -> {
+                if (!key.equals(lastShown)) return;
+                if (cover != null) lastArt.setImageBitmap(cover);
+                else if (!Artwork.known(song.title, song.artist)) lastShown = "";  // Try again.
+            });
+        });
+    }
+
+    private SimpleDateFormat clock() {
+        return new SimpleDateFormat(
+                android.text.format.DateFormat.is24HourFormat(this) ? "HH:mm" : "h:mm",
+                Locale.getDefault());
+    }
+
+    private ImageButton side(int drawable, String label) {
+        return ui.button(drawable, label, Ui.ink(.62f), 48, 26, ui.ripple(ui.fill(0, 24), 24));
+    }
+
+    // Recently played
+
+    private View historyScreen() {
+        LinearLayout page = ui.column();
+        page.setPadding(ui.dp(18), ui.dp(12), ui.dp(18), 0);
+
+        LinearLayout top = ui.row();
+        ImageButton back = ui.iconButton(R.drawable.ic_back, "Back to now playing");
+        back.setOnClickListener(v -> show(NOW));
+        top.addView(back);
+        TextView heading = ui.display(21);
+        heading.setText("Recently played");
+        heading.setGravity(Gravity.CENTER);
+        top.addView(heading, Ui.flex());
+        top.addView(new View(this), Ui.size(ui.dp(44), 1));
+        page.addView(top);
+
+        LinearLayout body = ui.column();
+
+        LinearLayout channel = ui.row();
+        channel.setBackground(ui.glass(20));
+        channel.setPadding(ui.dp(14), ui.dp(11), ui.dp(14), ui.dp(11));
+        channel.setOnClickListener(v -> show(HOME));
+        channelArt = ui.cover(13);
+        channel.addView(channelArt, Ui.size(ui.dp(42), ui.dp(42)));
+        LinearLayout names = ui.column();
+        channelName = Ui.oneLine(ui.body(15, 600, Ui.INK));
+        names.addView(channelName);
+        channelMeta = Ui.oneLine(ui.body(11, 400, Ui.ink(.45f)));
+        names.addView(channelMeta, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 0));
+        channel.addView(names, ui.margins(Ui.flex(), 12, 0, 10, 0));
+        TextView change = ui.body(12, 600, Ui.ink(.65f));
+        change.setText("Change");
+        channel.addView(change);
+        body.addView(channel, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 14, 0, 14));
+
+        LinearLayout onAir = ui.row();
+        onAir.setBackground(ui.box(0x1422D3EE, 0x5922D3EE, 22));
+        onAir.setPadding(ui.dp(15), ui.dp(15), ui.dp(15), ui.dp(15));
+        onAirArt = ui.cover(16);
+        onAir.addView(onAirArt, Ui.size(ui.dp(62), ui.dp(62)));
+        LinearLayout text = ui.column();
+        onAirBadge = ui.liveBadge();
+        text.addView(onAirBadge, Ui.size(Ui.WRAP, Ui.WRAP));
+        onAirTitle = Ui.oneLine(ui.body(15, 600, Ui.INK));
+        text.addView(onAirTitle, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 8, 0, 0));
+        onAirArtist = Ui.oneLine(ui.body(12, 400, Ui.ink(.55f)));
+        text.addView(onAirArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 9));
+        onAirProgress = new Ui.Progress(this, false);
+        text.addView(onAirProgress, Ui.size(Ui.MATCH, ui.dp(4)));
+        onAir.addView(text, ui.margins(Ui.flex(), 13, 0, 8, 0));
+        onAirTime = ui.body(12, 600, Ui.ink(.42f));
+        onAir.addView(onAirTime);
+        body.addView(onAir, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 0, 0, 18));
+
+        TextView earlier = ui.display(14);
+        Ui.spaced(earlier, .14f).setText("Earlier");
+        body.addView(earlier);
+        history = ui.column();
+        body.addView(history, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 6, 0, 16));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        page.addView(scroll, new LinearLayout.LayoutParams(Ui.MATCH, 0, 1));
+        return page;
+    }
+
+    private void note(String message) {
+        history.removeAllViews();
+        TextView t = ui.body(13, 400, Ui.ink(.55f));
+        t.setText(message);
+        history.addView(t, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 10, 0, 0));
+    }
+
+    private void showHistory(List<NowPlaying> list) {
+        history.removeAllViews();
+        SimpleDateFormat clock = clock();
+        int[] tints = {0xFF0E7490, 0xFF6D28D9, 0xFF9D2463, 0xFF274690, 0xFF0F766E};
+        for (NowPlaying song : list) {
+            LinearLayout row = ui.row();
+            row.setPadding(0, ui.dp(9), 0, ui.dp(9));
+            TextView time = ui.body(12, 600, 0xFF6FCBE0);
+            if (song.start > 0) time.setText(clock.format(new Date(song.start)));
+            row.addView(time, Ui.size(ui.dp(44), Ui.WRAP));
+            Ui.Cover tile = ui.cover(12);
+            String key = song.title + '\n' + song.artist;
+            tile.setTag(key);
+            Object thumb = thumbs.get(key);
+            if (thumb instanceof Bitmap) {
+                tile.setImageBitmap((Bitmap) thumb);
+            } else {
+                tile.setImageResource(R.drawable.ic_music);
+                tile.setColorFilter(Ui.ink(.85f));
+                tile.setBackground(ui.fill(tints[(key.hashCode() & 0x7fffffff) % tints.length], 12));
+                tile.setPadding(ui.dp(11), ui.dp(11), ui.dp(11), ui.dp(11));
+                if (thumb == null && screen == HISTORY) loadThumb(song, key);
+            }
+            row.addView(tile, Ui.size(ui.dp(42), ui.dp(42)));
+            LinearLayout text = ui.column();
+            TextView title = Ui.oneLine(ui.body(14, 600, Ui.INK));
+            title.setText(song.title);
+            text.addView(title);
+            TextView artist = Ui.oneLine(ui.body(11, 400, Ui.ink(.48f)));
+            artist.setText(song.artist);
+            text.addView(artist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 0));
+            row.addView(text, ui.margins(Ui.flex(), 12, 0, 10, 0));
+            TextView length = ui.body(12, 400, Ui.ink(.42f));
+            if (song.duration > 0) length.setText(minutes(song.duration));
+            row.addView(length);
+            history.addView(row);
+            View rule = new View(this);
+            rule.setBackgroundColor(0x0FFFFFFF);
+            history.addView(rule, Ui.size(Ui.MATCH, ui.dp(1)));
+        }
+        if (list.isEmpty()) note("This station hasn't published any earlier songs.");
+    }
+
+    // Data
+
+    private void loadThumb(NowPlaying song, String key) {
+        if (!loading.add(key)) return;
+        int size = ui.dp(42);
+        covers.execute(() -> {
+            Bitmap cover = Artwork.find(song.title, song.artist);
+            Object result = cover != null ? Bitmap.createScaledBitmap(cover, size, size, true)
+                    : Artwork.known(song.title, song.artist) ? NO_COVER : null;  // null: retry
+            runOnUiThread(() -> {
+                loading.remove(key);
+                if (result == null) return;
+                thumbs.put(key, result);
+                ImageView tile = history.findViewWithTag(key);
+                if (tile == null || !(result instanceof Bitmap)) return;
+                tile.setPadding(0, 0, 0, 0);
+                tile.clearColorFilter();
+                tile.setImageBitmap((Bitmap) result);
+            });
+        });
+    }
+
+    /** What the other stations are playing, for the cards. */
+    private void pollCards() {
+        main.removeCallbacks(pollCards);
+        if (!started) return;
+        if (screen == HOME) {
+            for (int i = 0; i < Station.ALL.length; i++) {
+                int index = i;
+                network.execute(() -> {
+                    NowPlaying song;
+                    try {
+                        song = NowPlaying.fetch(Station.ALL[index].nowPlaying);
+                    } catch (Exception e) {
+                        return;  // Keep showing what we had.
+                    }
+                    runOnUiThread(() -> {
+                        songs[index] = song;
+                        renderCards();
+                    });
+                });
+            }
+        }
+        main.postDelayed(pollCards, CARDS_MS);
+    }
+
+    /** The selected station's earlier songs, for the history screen and the teaser. */
+    private void pollHistory() {
+        main.removeCallbacks(pollHistory);
+        if (!started) return;
+        Station station = current();
+        if (!station.id.equals(historyStation)) {
+            historyStation = station.id;
+            note("Loading…");
+            showLastPlayed(station, null);
+        }
+        network.execute(() -> {
+            List<NowPlaying> found;
+            try {
+                found = new ArrayList<>(NowPlaying.fetch(station.nowPlaying, HISTORY_COUNT));
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (station == current() && history.getChildCount() < 2) {
+                        note("Can't load the song list. Trying again shortly.");
+                    }
+                });
+                return;
+            }
+            // The song on air has its own card.
+            if (NowPlaying.onAir(found, System.currentTimeMillis()) != null) found.remove(0);
+            runOnUiThread(() -> {
+                if (station != current()) return;
+                showHistory(found);
+                showLastPlayed(station, found.isEmpty() ? null : found.get(0));
+            });
+        });
+        main.postDelayed(pollHistory, HISTORY_MS);
+    }
+
+    // State shown on screen
+
+    private Station current() {
+        MediaController c = getMediaController();
+        MediaMetadata m = c == null ? null : c.getMetadata();
+        int i = m == null ? -1
+                : Station.indexOf(m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID));
+        return Station.ALL[Math.max(0, i)];
+    }
+
+    private static int state(MediaController c) {
+        PlaybackState s = c == null ? null : c.getPlaybackState();
+        return s == null ? PlaybackState.STATE_NONE : s.getState();
+    }
+
+    private static boolean isActive(int state) {
+        return state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING;
+    }
+
+    private void render() {
+        MediaController c = getMediaController();
+        MediaMetadata m = c == null ? null : c.getMetadata();
+        int state = state(c);
+        Station station = current();
+        boolean active = isActive(state);
+        boolean playing = state == PlaybackState.STATE_PLAYING;
+        String badge = playing ? "LIVE" : state == PlaybackState.STATE_BUFFERING ? "CONNECTING…"
+                : state == PlaybackState.STATE_ERROR ? "CAN'T CONNECT"
+                : state == PlaybackState.STATE_PAUSED ? "PAUSED" : "TAP TO PLAY";
+        String title = m == null ? station.name : m.getString(MediaMetadata.METADATA_KEY_TITLE);
+        String artist = m == null ? "Live radio" : m.getString(MediaMetadata.METADATA_KEY_ARTIST);
+        Bitmap image = m == null ? null : m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+        boolean hasSong = m != null && m.getLong(RadioService.KEY_START) > 0;
+        String line = hasSong ? title + " — " + artist : "Live radio";
+        String meta = station.language + " · " + station.genre;
+
+        for (ImageView v : new ImageView[] {heroArt, miniArt, npArt, onAirArt}) {
+            if (image != null) v.setImageBitmap(image);
+            else v.setImageResource(logo(station));
+        }
+        channelArt.setImageResource(logo(station));
+        for (ImageButton b : new ImageButton[] {heroPlay, miniPlay, npPlay}) {
+            b.setImageResource(active ? R.drawable.ic_pause : R.drawable.ic_play);
+        }
+        for (Ui.Bars b : new Ui.Bars[] {heroBars, miniBars, npBars}) b.setMoving(playing);
+        for (TextView t : new TextView[] {heroBadge, npBadge, onAirBadge}) t.setText(badge);
+
+        heroName.setText(station.name);
+        heroMeta.setText(meta);
+        heroSong.setText(line);
+        mini.setVisibility(state == PlaybackState.STATE_NONE ? View.GONE : View.VISIBLE);
+        miniStation.setText(station.name + " · " + badge);
+        miniSong.setText(line);
+        npStation.setText(station.name);
+        npStatus.setText(meta);
+        npTitle.setText(title);
+        npArtist.setText(artist);
+        npHeart.setImageResource(saved().contains(station.id)
+                ? R.drawable.ic_heart_on : R.drawable.ic_heart);
+        npHeart.setColorFilter(saved().contains(station.id) ? Ui.CYAN : Ui.ink(.62f));
+        channelName.setText(station.name);
+        channelMeta.setText(meta);
+        onAirTitle.setText(title);
+        onAirArtist.setText(artist);
+
+        renderCards();
+        renderProgress();
+        showAutoplay();
+        // A new station needs its own song list.
+        if (started && screen != HOME && !station.id.equals(historyStation)) pollHistory();
+    }
+
+    private void renderCards() {
+        MediaController c = getMediaController();
+        boolean chosen = state(c) != PlaybackState.STATE_NONE;
+        Station playing = current();
+        for (int i = 0; i < cards.length; i++) {
+            boolean on = chosen && Station.ALL[i] == playing;
+            cards[i].setSelected(on);
+            cards[i].setBackground(ui.ripple(on ? ui.box(0x1422D3EE, 0x9922D3EE, 22)
+                    : ui.box(0x0DFFFFFF, 0x17FFFFFF, 22), 22));
+            NowPlaying song = songs[i];
+            cardSongs[i].setText(song == null || !song.current(System.currentTimeMillis())
+                    ? "Live radio" : song.title + " — " + song.artist);
+        }
+    }
+
+    /** Position within the song, from the times the station publishes. */
+    private void renderProgress() {
+        MediaController c = getMediaController();
+        MediaMetadata m = c == null ? null : c.getMetadata();
+        long start = m == null ? 0 : m.getLong(RadioService.KEY_START);
+        long duration = m == null ? 0 : m.getLong(RadioService.KEY_DURATION);
+        boolean known = start > 0 && duration > 0 && isActive(state(c));
+        long elapsed = known
+                ? Math.max(0, Math.min(duration, System.currentTimeMillis() - start)) : 0;
+        npTiming.setVisibility(known ? View.VISIBLE : View.INVISIBLE);
+        onAirProgress.setVisibility(known ? View.VISIBLE : View.GONE);
+        onAirTime.setText("");
+        if (!known) return;
+        float fraction = (float) elapsed / duration;
+        npProgress.set(fraction);
+        onAirProgress.set(fraction);
+        npElapsed.setText(minutes(elapsed));
+        npTotal.setText(minutes(duration));
+        onAirTime.setText(minutes(elapsed));
+    }
+
+    private static String minutes(long ms) {
+        return String.format(Locale.ROOT, "%d:%02d", ms / 60_000, ms / 1000 % 60);
+    }
+
+    private int logo(Station s) {
+        return getResources().getIdentifier(s.logo, "drawable", getPackageName());
+    }
+
+    // Actions
+
+    private void reconnectBluetooth() {
+        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.BLUETOOTH_CONNECT}, BLUETOOTH);
+            return;
+        }
+        startForegroundService(new Intent(this, RadioService.class)
+                .setAction(RadioService.ACTION_BLUETOOTH));
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        if (request == BLUETOOTH && results.length > 0
+                && results[0] == PackageManager.PERMISSION_GRANTED) {
+            reconnectBluetooth();
+        }
+    }
+
+    private void toggle() {
+        MediaController c = getMediaController();
+        if (c == null) return;
+        if (isActive(state(c))) c.getTransportControls().pause();
+        else c.getTransportControls().play();
+    }
+
+    private void share() {
+        MediaController c = getMediaController();
+        MediaMetadata m = c == null ? null : c.getMetadata();
+        Station station = current();
+        String text = m == null || m.getLong(RadioService.KEY_START) <= 0
+                ? "Listening to " + station.name
+                : "Listening to " + m.getString(MediaMetadata.METADATA_KEY_TITLE) + " by "
+                        + m.getString(MediaMetadata.METADATA_KEY_ARTIST) + " on " + station.name;
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
+                .setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null));
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    private Set<String> saved() {
+        return prefs().getStringSet(SAVED, new HashSet<>());
+    }
+
+    private void toggleSaved() {
+        Set<String> saved = new HashSet<>(saved());  // The stored set must not be modified.
+        String id = current().id;
+        if (!saved.remove(id)) saved.add(id);
+        prefs().edit().putStringSet(SAVED, saved).apply();
+        fillGrid();
+        render();
+    }
+
+    private int autoplayIndex() {
+        return Station.indexOf(prefs().getString(AUTOPLAY, ""));
+    }
+
+    private void showAutoplay() {
+        int i = autoplayIndex();
+        autoplay.setText("Autoplay: " + (i < 0 ? "Off" : Station.ALL[i].name) + "  ▾");
+    }
+
+    private void chooseAutoplay() {
+        String[] choices = new String[Station.ALL.length + 1];
+        choices[0] = "Off";
+        for (int i = 0; i < Station.ALL.length; i++) choices[i + 1] = Station.ALL[i].name;
+        new AlertDialog.Builder(this)
+                .setTitle("Play on app start")
+                .setSingleChoiceItems(choices, autoplayIndex() + 1, (dialog, which) -> {
+                    prefs().edit()
+                            .putString(AUTOPLAY, which == 0 ? "" : Station.ALL[which - 1].id)
+                            .apply();
+                    showAutoplay();
+                    dialog.dismiss();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    /** Leaves alone anything that is already playing. */
+    private void startAutoplay(MediaController c) {
+        if (!autoplayPending) return;
+        autoplayPending = false;
+        int i = autoplayIndex();
+        if (i >= 0 && !isActive(state(c))) {
+            c.getTransportControls().playFromMediaId(Station.ALL[i].id, null);
+        }
+    }
+}

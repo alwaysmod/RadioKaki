@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- The launcher icon in one colour, for themed icons: the details are cut out of the body. -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M44,45L68,31" />
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M38,43h32a9,9 0,0 1,9 9v15a9,9 0,0 1,-9 9h-32a9,9 0,0 1,-9 -9v-15a9,9 0,0 1,9 -9z
+            M33.5,59.5a10.5,10.5 0,1 0,21 0a10.5,10.5 0,1 0,-21 0z
+            M40.5,59.5a3.5,3.5 0,1 0,7 0a3.5,3.5 0,1 0,-7 0z
+            M60,52.5h11a1.5,1.5 0,0 1,0 3h-11a1.5,1.5 0,0 1,0 -3z
+            M60,59.5h11a1.5,1.5 0,0 1,0 3h-11a1.5,1.5 0,0 1,0 -3z
+            M60,66.5h7a1.5,1.5 0,0 1,0 3h-7a1.5,1.5 0,0 1,0 -3z" />
+</vector>

@@ -1,0 +1,55 @@
+package com.radiokaki;
+
+import java.io.ByteArrayInputStream;
+
+/** Host-side checks. With the argument "live", also queries every station's real feed. */
+public class NowPlayingTest {
+    private static NowPlaying parse(String body, long now) throws Exception {
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><nowplaying-info-list>" + body
+                + "</nowplaying-info-list>";
+        return NowPlaying.parse(new ByteArrayInputStream(xml.getBytes("UTF-8")), now);
+    }
+
+    private static void check(boolean ok, String what) {
+        if (!ok) throw new AssertionError(what);
+    }
+
+    public static void main(String[] args) throws Exception {
+        String song = "<nowplaying-info><property name=\"cue_time_duration\"><![CDATA[200000]]></property>"
+                + "<property name=\"cue_time_start\"><![CDATA[1000000]]></property>"
+                + "<property name=\"cue_title\"><![CDATA[年度总结 ]]></property>"
+                + "<property name=\"track_artist_name\"><![CDATA[Jess Lee 李佳薇]]></property></nowplaying-info>";
+        NowPlaying n = parse(song, 1_100_000);
+        check(n != null && n.title.equals("年度总结") && n.artist.equals("Jess Lee 李佳薇"), "current song");
+        check(parse(song, 1_500_000) == null, "finished song is hidden");
+        check(parse("", 0) == null, "empty feed");
+        check(n.start == 1_000_000 && n.duration == 200_000, "song timing");
+        check(NowPlaying.pollDelay(n, 1_010_000) == 30_000, "mid-song poll");
+        check(NowPlaying.pollDelay(n, 1_175_000) == 20_000, "poll as the song ends");
+        check(NowPlaying.pollDelay(n, 1_193_000) == 4_000, "near the end");
+        check(NowPlaying.pollDelay(n, 1_210_000) == 4_000, "overrun");
+        check(NowPlaying.pollDelay(null, 0) == 10_000, "no song");
+        java.util.List<NowPlaying> two = NowPlaying.parseAll(new ByteArrayInputStream(
+                ("<l>" + song + song.replace("年度总结 ", "Earlier") + "</l>").getBytes("UTF-8")));
+        check(two.size() == 2 && two.get(1).title.equals("Earlier"), "history order");
+        check(NowPlaying.tidy("STOP THE WEDDING!").equals("Stop The Wedding!"), "all caps");
+        check(NowPlaying.tidy("DON'T (DJ REMIX) - A.R. P!NK").equals("Don't (DJ Remix) - A.R. P!nk"), "punctuation");
+        check(NowPlaying.tidy("Jess Lee 李佳薇").equals("Jess Lee 李佳薇"), "mixed case kept");
+        check(ArtMatch.matches("SWEET CAROLINE", "NEIL DIAMOND", "Sweet Caroline", "Neil Diamond"), "case");
+        check(ArtMatch.matches("Stay", "Kid LAROI & Justin Bieber", "STAY (feat. X)", "The Kid LAROI"), "extras");
+        check(ArtMatch.matches("刀背", "LBI利比", "刀背", "利比"), "Chinese");
+        check(!ArtMatch.matches("Stay", "Rihanna", "Stay With Me", "Rihanna"), "other title");
+        check(!ArtMatch.matches("Stay", "Rihanna", "Stay", "Zedd"), "other artist");
+        check(!ArtMatch.matches("Stay", "", "Stay", "Zedd"), "unknown artist");
+        check(ArtMatch.matches("{M) ADAKAH", "RALIFF", "Adakah", "Raliff"), "feed tag");
+        check(ArtMatch.matches("MATTA", "YUVAN [+] SAM", "Matta", "Sam"), "Tamil credits");
+        System.out.println("parser and artwork tests passed");
+
+        if (args.length > 0) {
+            for (Station s : Station.ALL) {
+                NowPlaying p = NowPlaying.fetch(s.nowPlaying);
+                System.out.println(s.name + ": " + (p == null ? "(no song)" : p.artist + " - " + p.title));
+            }
+        }
+    }
+}

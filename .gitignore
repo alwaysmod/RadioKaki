@@ -33,3 +33,7 @@ google-services.json
 
 # Android Profiling
 *.hprof
+
+# Local build tools and third-party downloads
+.toolchain/
+apk/
