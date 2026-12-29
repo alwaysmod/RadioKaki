@@ -1037,7 +1037,9 @@ public class MainActivity extends Activity {
         String artist = m == null ? "Live radio" : m.getString(MediaMetadata.METADATA_KEY_ARTIST);
         Bitmap image = m == null ? null : m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
         boolean hasSong = m != null && m.getLong(RadioService.KEY_START) > 0;
-        String line = hasSong ? title + " — " + artist : "Live radio";
+        // Between songs the title is the programme's name, or the station's if that is unknown.
+        String line = hasSong ? title + " — " + artist
+                : title.equals(station.name) ? "Live radio" : title;
         String meta = station.language + " · " + station.genre;
 
         showCover(image, logo(station));

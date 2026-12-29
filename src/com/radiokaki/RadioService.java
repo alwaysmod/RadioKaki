@@ -66,6 +66,8 @@ public class RadioService extends MediaBrowserService {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
+    // Separate, so a slow timetable or picture download does not hold up the song check.
+    private final ExecutorService programmes = Executors.newSingleThreadExecutor();
     private final Runnable poll = this::pollNowPlaying;
     private final Runnable retry = this::connect;
 
@@ -77,6 +79,8 @@ public class RadioService extends MediaBrowserService {
     private NowPlaying song;
     private Bitmap art;    // Cover of the current song, or null
     private Bitmap logo;   // Of the current station
+    private Show show;     // Programme on air as of the last gap between songs
+    private Bitmap showArt;
     private int state = PlaybackState.STATE_NONE;
     private int retries;
     private boolean resumeOnFocusGain;
@@ -170,6 +174,7 @@ public class RadioService extends MediaBrowserService {
         release();
         abandonAudio();
         network.shutdownNow();
+        programmes.shutdownNow();
         session.release();
         super.onDestroy();
     }
@@ -266,6 +271,8 @@ public class RadioService extends MediaBrowserService {
         station = next;
         song = null;
         art = null;
+        show = null;
+        showArt = null;
         logo = null;
         retries = 0;
         resumeOnFocusGain = false;
@@ -422,6 +429,7 @@ public class RadioService extends MediaBrowserService {
                     song = latest;
                     art = cover;
                     publish(state);
+                    if (latest == null) lookUpProgramme(polled);
                 }
                 main.removeCallbacks(poll);
                 main.postDelayed(poll, succeeded
@@ -431,19 +439,41 @@ public class RadioService extends MediaBrowserService {
         });
     }
 
+    /**
+     * Between songs the programme on air stands in for one. The station logo shows until it is
+     * first known; after that it is kept through songs, ready for the next gap.
+     */
+    private void lookUpProgramme(Station polled) {
+        programmes.execute(() -> {
+            Show programme = Schedule.onAir(getFilesDir(), polled);
+            Bitmap picture = programme == null ? null : Schedule.picture(getFilesDir(), programme);
+            main.post(() -> {
+                if (polled != station || !isActive()) return;
+                if (programme == show && picture == showArt) return;
+                show = programme;
+                showArt = picture;
+                if (song == null) publish(state);
+            });
+        });
+    }
+
     // Session and notification
 
     private String title() {
-        return song == null ? station.name : song.title;
+        if (song != null) return song.title;
+        return show == null ? station.name : show.title;
     }
 
     private String subtitle() {
-        return song == null ? "Live radio" : song.artist;
+        if (song != null) return song.artist;
+        if (show == null) return "Live radio";
+        return show.hosts.isEmpty() ? station.name : show.hosts;
     }
 
-    /** The song's cover, falling back to the station logo. */
+    /** The song's cover or the programme's picture, falling back to the station logo. */
     private Bitmap image() {
         if (art != null) return art;
+        if (song == null && showArt != null) return showArt;
         if (logo == null) {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inScaled = false;

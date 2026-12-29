@@ -104,7 +104,7 @@ final class Artwork {
         return Transliterator.getInstance("Traditional-Simplified").transliterate(s);
     }
 
-    private static byte[] get(String url) throws IOException {
+    static byte[] get(String url) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(4000);
         c.setReadTimeout(4000);
