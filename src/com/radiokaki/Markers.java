@@ -1,0 +1,123 @@
+package com.radiokaki;
+
+import java.util.Locale;
+
+/**
+ * The stream carries a marker, such as "ARTIST - TITLE", where each song or jingle starts. A new
+ * one means the song feed is worth asking straight away, and tells when a song has ended. The
+ * feed is often ahead of the audio, so a new song also waits for its marker. A station that sends
+ * none is left to the ordinary polling.
+ */
+final class Markers {
+    private static final long CHECK_MS = 2_500;    // Between checks while the feed catches up
+    private static final long WAIT_MS = 15_000;    // For the feed to list the marker's song
+    private static final long HOLD_MS = 30_000;    // The longest a listed song waits for its marker
+    private static final long HOLD_POLL_MS = 5_000;
+    private static final long PROVEN_IDLE_MS = 30_000;
+
+    private String marker = "";
+    private long deadline;     // While checking, else 0
+    private String heard;      // The song a marker has named, or null
+    private String ended;      // The song a later marker took off air, or null
+    private boolean proven;    // This station's markers have named a song from the feed
+    private NowPlaying onAir;  // What filter last returned
+    private String held;       // The song waiting for its marker, or null
+    private long holdUntil;
+
+    void reset() {
+        marker = "";
+        deadline = 0;
+        heard = null;
+        ended = null;
+        proven = false;
+        onAir = null;
+        held = null;
+    }
+
+    /** Takes a marker as it plays. Returns whether to ask the feed now. */
+    boolean heard(String text, NowPlaying shown, long now) {
+        if (text == null || text.trim().isEmpty() || text.equals(marker)) return false;
+        marker = text;
+        if (names(shown)) {  // The feed was ahead of the audio.
+            confirm(shown);
+            return false;
+        }
+        deadline = now + WAIT_MS;
+        return true;
+    }
+
+    /** The song to show, given the feed's latest answer. */
+    NowPlaying filter(NowPlaying latest, long now) {
+        onAir = choose(latest, now);
+        return onAir;
+    }
+
+    private NowPlaying choose(NowPlaying latest, long now) {
+        boolean waitedEnough = deadline != 0 && now >= deadline;
+        if (waitedEnough) deadline = 0;
+        if (latest == null || names(latest) || !proven || key(latest).equals(heard)) held = null;
+        if (latest == null) return null;
+        if (names(latest)) {
+            confirm(latest);
+            return latest;
+        }
+        if (proven && !key(latest).equals(heard)) {  // Listed, but not yet heard
+            if (!key(latest).equals(held)) {
+                held = key(latest);
+                holdUntil = now + HOLD_MS;
+            }
+            // Or the marker was this song, spelled another way.
+            if (now >= holdUntil || waitedEnough && marker.contains(" - ")) {
+                held = null;
+                return latest;
+            }
+            if (onAir != null && key(onAir).equals(ended)) return null;
+            return waitedEnough ? null : onAir;
+        }
+        // Still the song heard before this marker: it is over.
+        if (waitedEnough && key(latest).equals(heard)) ended = key(latest);
+        return key(latest).equals(ended) ? null : latest;
+    }
+
+    /** The feed could not be read, so go back to the ordinary timing. */
+    void failed() {
+        deadline = 0;
+    }
+
+    /** How long to wait before the next check, given what the ordinary polling would do. */
+    long delay(long ordinary, NowPlaying shown) {
+        if (deadline != 0) return CHECK_MS;
+        if (held != null) return Math.min(ordinary, HOLD_POLL_MS);
+        // Between songs, a proven station's markers say when to look. Not if the last one reads
+        // like a song the feed has yet to list.
+        if (shown == null && proven && !marker.contains(" - ")) return PROVEN_IDLE_MS;
+        return ordinary;
+    }
+
+    private void confirm(NowPlaying song) {
+        heard = key(song);
+        held = null;
+        if (heard.equals(ended)) ended = null;
+        proven = true;
+        deadline = 0;
+    }
+
+    private boolean names(NowPlaying song) {
+        int dash = marker.indexOf(" - ");
+        if (song == null || dash < 0) return false;
+        String title = plain(song.title);
+        return !title.isEmpty() && title.equals(plain(marker.substring(dash + 3)));
+    }
+
+    private static String key(NowPlaying song) {
+        return song.start + "\n" + song.title;
+    }
+
+    /** Letters and digits only, so that case, spacing and punctuation do not matter. */
+    private static String plain(String s) {
+        StringBuilder out = new StringBuilder();
+        s.toLowerCase(Locale.ROOT).codePoints()
+                .filter(Character::isLetterOrDigit).forEach(out::appendCodePoint);
+        return out.toString();
+    }
+}

@@ -35,9 +35,11 @@ import android.util.Log;
 import android.view.KeyEvent;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.Metadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.extractor.metadata.icy.IcyInfo;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -78,6 +80,7 @@ public class RadioService extends MediaBrowserService {
     private ExoPlayer player;
     private Station station = Station.ALL[0];
     private NowPlaying song;
+    private final Markers markers = new Markers();
     private Bitmap art;    // Cover of the current song, or null
     private Bitmap logo;   // Of the current station
     private Show show;     // Programme on air as of the last gap between songs
@@ -269,6 +272,7 @@ public class RadioService extends MediaBrowserService {
         station = next;
         song = null;
         art = null;
+        markers.reset();
         show = null;
         showArt = null;
         logo = null;
@@ -320,6 +324,15 @@ public class RadioService extends MediaBrowserService {
                     publish(PlaybackState.STATE_BUFFERING);
                 } else if (playbackState == Player.STATE_ENDED) {
                     reconnect();  // A live stream never ends on purpose.
+                }
+            }
+
+            /** Called as the audio reaches each marker. */
+            @Override
+            public void onMetadata(Metadata metadata) {
+                if (player != p) return;
+                for (int i = 0; i < metadata.length(); i++) {
+                    if (metadata.get(i) instanceof IcyInfo) onMarker(((IcyInfo) metadata.get(i)).title);
                 }
             }
 
@@ -406,6 +419,13 @@ public class RadioService extends MediaBrowserService {
 
     // Now playing
 
+    private void onMarker(String marker) {
+        Log.i(TAG, "Marker: " + marker);
+        if (!isActive() || !markers.heard(marker, song, SystemClock.elapsedRealtime())) return;
+        main.removeCallbacks(poll);
+        pollNowPlaying();
+    }
+
     private void pollNowPlaying() {
         Updater.of(this).check(false);  // Also looked for while playing.
         Station polled = station;
@@ -419,20 +439,25 @@ public class RadioService extends MediaBrowserService {
             }
             NowPlaying latest = result;
             // Looked up before publishing, so Bluetooth gets title and cover in one track change.
-            Bitmap cover = latest == null ? null : Artwork.find(latest.title, latest.artist);
+            Bitmap cover = latest == null ? null : Artwork.findOnAir(latest.title, latest.artist);
             boolean succeeded = ok;
             main.post(() -> {
                 if (polled != station || !isActive()) return;
+                long delay = FAILED_POLL_MS;
                 if (succeeded) {
-                    song = latest;
-                    art = cover;
+                    song = markers.filter(latest, SystemClock.elapsedRealtime());
+                    // A song still waiting for its marker leaves the old cover up.
+                    if (song == latest) art = cover;
+                    else if (song == null) art = null;
                     publish(state);
-                    if (latest == null) lookUpProgramme(polled);
+                    if (song == null) lookUpProgramme(polled);
+                    delay = markers.delay(
+                            NowPlaying.pollDelay(song, System.currentTimeMillis()), song);
+                } else {
+                    markers.failed();
                 }
                 main.removeCallbacks(poll);
-                main.postDelayed(poll, succeeded
-                        ? NowPlaying.pollDelay(latest, System.currentTimeMillis())
-                        : FAILED_POLL_MS);
+                main.postDelayed(poll, delay);
             });
         });
     }

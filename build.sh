@@ -22,10 +22,13 @@ java -jar $T/ecj.jar -nowarn -source 1.8 -target 1.8 -encoding UTF-8 -bootclassp
 java -jar $T/ecj.jar -nowarn -source 17 -target 17 -encoding UTF-8 -d build/obj/test \
     src/com/radiokaki/Station.java src/com/radiokaki/NowPlaying.java \
     src/com/radiokaki/ArtMatch.java src/com/radiokaki/Version.java \
-    src/com/radiokaki/Show.java test/*.java
+    src/com/radiokaki/Show.java src/com/radiokaki/Markers.java \
+    src/com/radiokaki/CoverBudget.java test/*.java
 java -cp build/obj/test com.radiokaki.NowPlayingTest
 java -cp build/obj/test com.radiokaki.VersionTest
 java -cp build/obj/test com.radiokaki.ShowTest
+java -cp build/obj/test com.radiokaki.MarkersTest
+java -cp build/obj/test com.radiokaki.CoverBudgetTest
 
 java -cp $T/d8.jar com.android.tools.r8.D8 --release --min-api 26 --lib $T/android.jar \
     --output build/obj $(find build/obj/classes -name '*.class') $T/libs/*.jar
