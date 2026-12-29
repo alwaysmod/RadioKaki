@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
@@ -193,6 +194,13 @@ public class MainActivity extends Activity {
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 0);
         }
+    }
+
+    /** Lays the screens out again when the window is resized, as by the split-screen divider. */
+    @Override
+    public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        if (now.screenWidthDp != widthDp || now.screenHeightDp != heightDp) recreate();
     }
 
     /** The icon was tapped while the app was still around, so onCreate does not run. */
@@ -645,27 +653,25 @@ public class MainActivity extends Activity {
         LinearLayout top = ui.row();
         ImageButton back = ui.iconButton(R.drawable.ic_back, "Back to stations");
         back.setOnClickListener(v -> show(HOME));
-        enlarge(back);
         top.addView(back);
         LinearLayout names = ui.column();
-        npStation = Ui.oneLine(ui.display(25));
+        npStation = Ui.oneLine(ui.display(15));
         Ui.spaced(npStation, .16f).setGravity(Gravity.CENTER);
         names.addView(npStation, Ui.size(Ui.MATCH, Ui.WRAP));
-        npStatus = Ui.oneLine(ui.body(21, 400, Ui.ink(.45f)));
+        npStatus = Ui.oneLine(ui.body(12.6f, 400, Ui.ink(.45f)));
         npStatus.setGravity(Gravity.CENTER);
         names.addView(npStatus, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 0));
         top.addView(names, ui.margins(Ui.flex(), 10, 0, 10, 0));
         ImageButton recent = ui.iconButton(R.drawable.ic_clock, "Recently played");
         recent.setOnClickListener(v -> show(HISTORY));
-        enlarge(recent);
         top.addView(recent);
         page.addView(top);
 
         // Art sized to leave room for the controls; the page scrolls if they still don't fit.
         // The margins around it are for the glow.
-        int art = wide ? Math.min(heightDp - 196, widthDp / 2 - 112)
-                : Math.min(widthDp - 110, heightDp - 548);
-        art = Math.max(150, Math.min(art, wide ? 440 : 390));
+        int art = wide ? Math.min(heightDp - 196, widthDp / 2 - 80)
+                : Math.min(widthDp - 110, heightDp - 448);
+        art = Math.max(150, Math.min(art, wide ? 520 : 390));
         // Room for the whole halo, so that nothing above or beside it cuts it off.
         int space = ui.dp(Math.max(36, Math.min(52, art * .133f)));
         npArt = ui.cover(34);
@@ -679,42 +685,39 @@ public class MainActivity extends Activity {
         LinearLayout controls = ui.column();
         controls.setGravity(Gravity.CENTER_HORIZONTAL);
         npBadge = ui.liveBadge();
-        npBadge.setTextSize(TypedValue.COMPLEX_UNIT_PX, npBadge.getTextSize() * 1.9f);
+        npBadge.setTextSize(TypedValue.COMPLEX_UNIT_PX, npBadge.getTextSize() * 1.14f);
         controls.addView(npBadge, Ui.size(Ui.WRAP, Ui.WRAP));
-        npTitle = ui.display(48);
+        npTitle = ui.display(28.8f);
         npTitle.setGravity(Gravity.CENTER);
         npTitle.setMaxLines(2);
         controls.addView(npTitle, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 12, 0, 0));
-        npArtist = Ui.oneLine(ui.body(29, 400, Ui.ink(.58f)));
+        npArtist = Ui.oneLine(ui.body(17.4f, 400, Ui.ink(.58f)));
         npArtist.setGravity(Gravity.CENTER);
-        controls.addView(npArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 7, 0, wide ? 40 : 24));
+        controls.addView(npArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 7, 0, wide ? 24 : 0));
 
         npWave = new Ui.Waveform(this);
-        controls.addView(npWave, ui.margins(Ui.size(Ui.MATCH, ui.dp(56)), 7, 0, 7, 2));
+        controls.addView(npWave, ui.margins(Ui.size(Ui.MATCH, ui.dp(wide ? 56 : 36)), 7, 0, 7, 2));
         LinearLayout labels = ui.row();
-        npElapsed = ui.body(21, 600, Ui.ink(.42f));
+        npElapsed = ui.body(12.6f, 600, Ui.ink(.42f));
         labels.addView(npElapsed, Ui.flex());
-        npTotal = ui.body(21, 600, Ui.ink(.42f));
+        npTotal = ui.body(12.6f, 600, Ui.ink(.42f));
         labels.addView(npTotal);
         npTiming = labels;
-        controls.addView(labels, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 0, 0, 12));
+        controls.addView(labels, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 0, 0, wide ? 4 : 0));
 
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER);
-        // Half as big again, or as much of that as the row has room for, as on phones.
-        int room = wide ? widthDp - art - 80 : widthDp - 36;
-        float scale = Math.max(1, Math.min(1.5f, (room - 50) / 266f));  // 266: five places
-        npHeart = side(R.drawable.ic_heart, "Save station", scale);
+        npHeart = side(R.drawable.ic_heart, "Save station");
         npHeart.setStateListAnimator(null);  // It pops instead.
         npHeart.setOnClickListener(v -> toggleSaved());
-        ImageButton previous = side(R.drawable.ic_prev, "Previous station", scale);
+        ImageButton previous = side(R.drawable.ic_prev, "Previous station");
         previous.setOnClickListener(v -> {
             MediaController c = getMediaController();
             if (c != null) c.getTransportControls().skipToPrevious();
         });
-        npPlay = ui.playButton(74 * scale);
+        npPlay = ui.playButton(74);
         npPlay.setOnClickListener(v -> toggle());
-        ImageButton next = side(R.drawable.ic_next, "Next station", scale);
+        ImageButton next = side(R.drawable.ic_next, "Next station");
         next.setOnClickListener(v -> {
             MediaController c = getMediaController();
             if (c != null) c.getTransportControls().skipToNext();
@@ -732,7 +735,7 @@ public class MainActivity extends Activity {
         controls.setClipChildren(false);
         controls.addView(row, Ui.size(Ui.MATCH, Ui.WRAP));
 
-        controls.addView(lastPlayed(), ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 32, 0, 0));
+        controls.addView(lastPlayed(), ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, wide ? 56 : 12, 0, 0));
 
         LinearLayout content = wide ? ui.row() : ui.column();
         content.setGravity(Gravity.CENTER);
@@ -765,12 +768,12 @@ public class MainActivity extends Activity {
         row.setOnClickListener(v -> show(HISTORY));
         lastArt = ui.cover(13);
         LinearLayout text = ui.column();
-        TextView tag = ui.body(17, 800, Ui.CYAN);
+        TextView tag = ui.body(10.2f, 800, Ui.CYAN);
         Ui.spaced(tag, .15f).setText("Last played");
         text.addView(tag);
-        lastTitle = Ui.oneLine(ui.body(27, 600, Ui.INK));
+        lastTitle = Ui.oneLine(ui.body(16.2f, 600, Ui.INK));
         text.addView(lastTitle, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 0));
-        lastArtist = Ui.oneLine(ui.body(23, 400, Ui.ink(.5f)));
+        lastArtist = Ui.oneLine(ui.body(13.8f, 400, Ui.ink(.5f)));
         text.addView(lastArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 4, 0, 0));
         // The cover runs from the top of the capitals in the tag to the artist's baseline.
         text.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
@@ -786,7 +789,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams words = Ui.flex();
         words.gravity = Gravity.TOP;
         row.addView(text, ui.margins(words, 22, 0, 10, 0));
-        lastTime = ui.body(23, 600, Ui.ink(.6f));
+        lastTime = ui.body(13.8f, 600, Ui.ink(.6f));
         row.addView(lastTime);
         row.addView(ui.icon(R.drawable.ic_chev, Ui.ink(.6f)),
                 ui.margins(Ui.size(ui.dp(15), ui.dp(15)), 6, 0, 0, 0));
@@ -818,17 +821,8 @@ public class MainActivity extends Activity {
                 Locale.getDefault());
     }
 
-    private ImageButton side(int drawable, String label, float scale) {
-        int radius = Math.round(24 * scale);
-        return ui.button(drawable, label, Ui.ink(.62f), 48 * scale, 26 * scale,
-                ui.ripple(ui.fill(0, radius), radius));
-    }
-
-    /** Makes a top bar button of now playing half as big again. */
-    private void enlarge(ImageButton b) {
-        b.getLayoutParams().width = b.getLayoutParams().height = ui.dp(66);
-        int pad = ui.dp(19);
-        b.setPadding(pad, pad, pad, pad);
+    private ImageButton side(int drawable, String label) {
+        return ui.button(drawable, label, Ui.ink(.62f), 48, 26, ui.ripple(ui.fill(0, 24), 24));
     }
 
     // Recently played
@@ -1076,6 +1070,8 @@ public class MainActivity extends Activity {
             t.setText(badge);
             Motion.pulse(t, state == PlaybackState.STATE_BUFFERING);
         }
+        // Now playing only says when something else is going on, which leaves the cover more room.
+        npBadge.setVisibility(playing ? View.GONE : View.VISIBLE);
 
         heroName.setText(station.name);
         heroMeta.setText(meta);
