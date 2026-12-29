@@ -9,7 +9,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.graphics.Color;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.Paint;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
@@ -119,9 +121,9 @@ public class MainActivity extends Activity {
     private Ui.Cover lastArt;
     private String lastShown = "";  // The song in the last-played row
     private Ui.Cover npArt;
+    private Glow npGlow;
     private View npTiming;
-    private Ui.Progress npProgress;
-    private Ui.Bars npBars;
+    private Ui.Waveform npWave;
     private ImageButton npPlay, npHeart;
 
     // Recently played
@@ -460,7 +462,12 @@ public class MainActivity extends Activity {
         LinearLayout hero = ui.row();
         hero.setBackground(ui.glass(24));
         hero.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
-        hero.setOnClickListener(v -> show(NOW));
+        // The card starts the station and opens it; the button on its cover only plays or pauses.
+        hero.setOnClickListener(v -> {
+            MediaController c = getMediaController();
+            if (c != null && !isActive(state(c))) c.getTransportControls().play();
+            show(NOW);
+        });
 
         LinearLayout text = ui.column();
         heroBadge = ui.liveBadge();
@@ -655,12 +662,19 @@ public class MainActivity extends Activity {
         page.addView(top);
 
         // Art sized to leave room for the controls; the page scrolls if they still don't fit.
-        int art = wide ? Math.min(heightDp - 140, widthDp / 2 - 60)
-                : Math.min(widthDp - 110, heightDp - 500);
-        art = Math.max(150, Math.min(art, 440));
+        // The margins around it are for the glow.
+        int art = wide ? Math.min(heightDp - 196, widthDp / 2 - 112)
+                : Math.min(widthDp - 110, heightDp - 548);
+        art = Math.max(150, Math.min(art, wide ? 440 : 390));
+        // Room for the whole halo, so that nothing above or beside it cuts it off.
+        int space = ui.dp(Math.max(36, Math.min(52, art * .133f)));
         npArt = ui.cover(34);
-        npArt.setElevation(ui.dp(28));
-        Ui.glow(npArt, Ui.CYAN);
+        npGlow = new Glow(this, space, ui.dp(34));
+        FrameLayout artBox = new FrameLayout(this);
+        artBox.setClipChildren(false);
+        int halo = ui.dp(art) + 2 * Glow.pad(space);
+        artBox.addView(npGlow, new FrameLayout.LayoutParams(halo, halo, Gravity.CENTER));
+        artBox.addView(npArt, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
 
         LinearLayout controls = ui.column();
         controls.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -673,22 +687,17 @@ public class MainActivity extends Activity {
         controls.addView(npTitle, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 12, 0, 0));
         npArtist = Ui.oneLine(ui.body(29, 400, Ui.ink(.58f)));
         npArtist.setGravity(Gravity.CENTER);
-        controls.addView(npArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 7, 0, 40));
+        controls.addView(npArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 7, 0, wide ? 40 : 24));
 
-        LinearLayout timing = ui.column();
-        npProgress = new Ui.Progress(this, true);
-        timing.addView(npProgress, Ui.size(Ui.MATCH, ui.dp(16)));
+        npWave = new Ui.Waveform(this);
+        controls.addView(npWave, ui.margins(Ui.size(Ui.MATCH, ui.dp(56)), 7, 0, 7, 2));
         LinearLayout labels = ui.row();
         npElapsed = ui.body(21, 600, Ui.ink(.42f));
         labels.addView(npElapsed, Ui.flex());
         npTotal = ui.body(21, 600, Ui.ink(.42f));
         labels.addView(npTotal);
-        timing.addView(labels);
-        npTiming = timing;
-        controls.addView(timing, Ui.size(Ui.MATCH, Ui.WRAP));
-
-        npBars = new Ui.Bars(this, 30);
-        controls.addView(npBars, ui.margins(Ui.size(Ui.MATCH, ui.dp(34)), 8, 10, 8, 12));
+        npTiming = labels;
+        controls.addView(labels, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 0, 0, 12));
 
         LinearLayout row = ui.row();
         row.setGravity(Gravity.CENTER);
@@ -723,16 +732,18 @@ public class MainActivity extends Activity {
         controls.setClipChildren(false);
         controls.addView(row, Ui.size(Ui.MATCH, Ui.WRAP));
 
-        controls.addView(lastPlayed(), ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 16, 0, 0));
+        controls.addView(lastPlayed(), ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 32, 0, 0));
 
         LinearLayout content = wide ? ui.row() : ui.column();
         content.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams artSize = Ui.size(ui.dp(art), ui.dp(art));
         if (wide) {
-            content.addView(npArt, ui.margins(artSize, 14, 14, 30, 14));
+            artSize.setMargins(space, space, ui.dp(40), space);
+            content.addView(artBox, artSize);
             content.addView(controls, Ui.flex());
         } else {
-            content.addView(npArt, ui.margins(artSize, 0, 20, 0, 20));
+            artSize.setMargins(0, space, 0, space);
+            content.addView(artBox, artSize);
             content.addView(controls, Ui.size(Ui.MATCH, Ui.WRAP));
         }
         content.setClipChildren(false);
@@ -753,7 +764,6 @@ public class MainActivity extends Activity {
         row.setPadding(ui.dp(12), ui.dp(10), ui.dp(14), ui.dp(10));
         row.setOnClickListener(v -> show(HISTORY));
         lastArt = ui.cover(13);
-        row.addView(lastArt, Ui.size(ui.dp(46), ui.dp(46)));
         LinearLayout text = ui.column();
         TextView tag = ui.body(17, 800, Ui.CYAN);
         Ui.spaced(tag, .15f).setText("Last played");
@@ -762,7 +772,20 @@ public class MainActivity extends Activity {
         text.addView(lastTitle, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 0));
         lastArtist = Ui.oneLine(ui.body(23, 400, Ui.ink(.5f)));
         text.addView(lastArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 4, 0, 0));
-        row.addView(text, ui.margins(Ui.flex(), 12, 0, 10, 0));
+        // The cover runs from the top of the capitals in the tag to the artist's baseline.
+        text.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        Rect capital = new Rect();
+        tag.getPaint().getTextBounds("L", 0, 1, capital);
+        int top = tag.getBaseline() + capital.top;
+        int bottom = text.getMeasuredHeight() - lastArtist.getMeasuredHeight()
+                + lastArtist.getBaseline();
+        LinearLayout.LayoutParams cover = Ui.size(bottom - top, bottom - top);
+        cover.gravity = Gravity.TOP;
+        cover.topMargin = top;
+        row.addView(lastArt, cover);
+        LinearLayout.LayoutParams words = Ui.flex();
+        words.gravity = Gravity.TOP;
+        row.addView(text, ui.margins(words, 22, 0, 10, 0));
         lastTime = ui.body(23, 600, Ui.ink(.6f));
         row.addView(lastTime);
         row.addView(ui.icon(R.drawable.ic_chev, Ui.ink(.6f)),
@@ -856,7 +879,7 @@ public class MainActivity extends Activity {
         text.addView(onAirTitle, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 8, 0, 0));
         onAirArtist = Ui.oneLine(ui.body(12, 400, Ui.ink(.55f)));
         text.addView(onAirArtist, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 0, 5, 0, 9));
-        onAirProgress = new Ui.Progress(this, false);
+        onAirProgress = new Ui.Progress(this);
         text.addView(onAirProgress, Ui.size(Ui.MATCH, ui.dp(4)));
         onAir.addView(text, ui.margins(Ui.flex(), 13, 0, 8, 0));
         onAirTime = ui.body(12, 600, Ui.ink(.42f));
@@ -1046,7 +1069,9 @@ public class MainActivity extends Activity {
         for (ImageButton b : new ImageButton[] {heroPlay, miniPlay, npPlay}) {
             ((Motion.PlayPause) b.getDrawable()).set(active, Motion.visible(b));
         }
-        for (Ui.Bars b : new Ui.Bars[] {heroBars, miniBars, npBars}) b.setMoving(playing);
+        for (Ui.Bars b : new Ui.Bars[] {heroBars, miniBars}) b.setMoving(playing);
+        npWave.setMoving(playing);
+        npGlow.setMoving(playing);
         for (TextView t : new TextView[] {heroBadge, npBadge, onAirBadge}) {
             t.setText(badge);
             Motion.pulse(t, state == PlaybackState.STATE_BUFFERING);
@@ -1097,6 +1122,9 @@ public class MainActivity extends Activity {
             });
         }
         backdrop.tint(image == null ? Color.TRANSPARENT : Motion.tint(image));
+        // A copy of the logo, as drawing it small would otherwise resize the one on screen.
+        npGlow.setCover(image != null ? new BitmapDrawable(getResources(), image)
+                : getDrawable(logo));
     }
 
     /** The mini player slides up when a station is first chosen. */
@@ -1142,9 +1170,9 @@ public class MainActivity extends Activity {
         npTiming.setVisibility(known ? View.VISIBLE : View.INVISIBLE);
         onAirProgress.setVisibility(known ? View.VISIBLE : View.GONE);
         onAirTime.setText("");
+        npWave.setSong(known ? start : 0, known ? duration : 0);
         if (!known) return;
         boolean moving = isActive(state(c));
-        npProgress.set(start, duration, moving);
         onAirProgress.set(start, duration, moving);
         npElapsed.setText(minutes(elapsed));
         npTotal.setText(minutes(duration));

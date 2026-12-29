@@ -8,6 +8,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -38,6 +39,7 @@ final class Ui {
     static final int ON_ACCENT = 0xFF07131F;
     static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    private static final long FRAME_MS = 33;
 
     private final Context context;
     private final float density;
@@ -201,6 +203,14 @@ final class Ui {
         }
     }
 
+    /**
+     * Redraws {@code v} at the next thirtieth of a second. All moving views wait for the same
+     * moments, so they share frames, and an extra redraw cannot start a second timer of its own.
+     */
+    static void nextFrame(View v) {
+        v.postInvalidateDelayed(FRAME_MS - SystemClock.uptimeMillis() % FRAME_MS);
+    }
+
     TextView liveBadge() {
         TextView t = body(10, 800, CYAN);
         t.setLetterSpacing(.14f);
@@ -317,7 +327,7 @@ final class Ui {
     }
 
     /**
-     * Equaliser and waveform bars. Decorative: they move while audio plays but do not follow it,
+     * Equaliser bars. Decorative: they move while audio plays but do not follow it,
      * which would need the microphone permission.
      */
     static final class Bars extends View {
@@ -351,21 +361,104 @@ final class Ui {
                 paint.setAlpha(moving ? 235 : 70);
                 canvas.drawRoundRect(bar, thick / 2, thick / 2, paint);
             }
-            if (moving) postInvalidateDelayed(40);
+            if (moving) nextFrame(this);
         }
     }
 
-    /** A gradient progress line with an optional glowing knob. */
+    /**
+     * The wave of now playing, which is also its progress bar. With a song's timing, it ripples up
+     * to the playhead and a plain line runs on from there; without it, as on live programmes, it
+     * ripples all the way. It settles flat while not playing. Decorative like {@link Bars}.
+     */
+    static final class Waveform extends View {
+        private static final long SETTLE_MS = 250;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final float density;
+        private Shader gradient;
+        private long start, duration;  // Of the song, as wall-clock milliseconds; 0 without one
+        private boolean moving;
+        private float swell;  // 0 flat, 1 rippling
+        private long drawn;
+
+        Waveform(Context context) {
+            super(context);
+            density = context.getResources().getDisplayMetrics().density;
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeWidth(4 * density);
+        }
+
+        void setSong(long start, long duration) {
+            this.start = start;
+            this.duration = duration;
+            invalidate();
+        }
+
+        void setMoving(boolean moving) {
+            if (this.moving == moving) return;
+            this.moving = moving;
+            drawn = 0;
+            invalidate();
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldWidth, int oldHeight) {
+            gradient = new LinearGradient(0, 0, w, 0, CYAN, VIOLET, Shader.TileMode.CLAMP);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float mid = getHeight() / 2f, left = 7 * density, right = getWidth() - 7 * density;
+            boolean song = duration > 0;
+            float head = !song ? right : left + (right - left) * Math.max(0, Math.min(1,
+                    (float) (System.currentTimeMillis() - start) / duration));
+            long time = SystemClock.uptimeMillis();
+            long passed = drawn == 0 ? 0 : Math.min(100, time - drawn);
+            drawn = time;
+            float target = moving ? 1 : 0;
+            swell += (target - swell) * Math.min(1, passed / (float) SETTLE_MS);
+            if (Math.abs(target - swell) < .02f) swell = target;
+            double t = time / 260.0;
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setShader(null);
+            paint.setColor(0x1AFFFFFF);
+            if (song) canvas.drawLine(Math.min(right, head + 6 * density), mid, right, mid, paint);
+            path.rewind();
+            path.moveTo(left, mid);
+            float step = 1.5f * density;
+            for (float x = left + step; x < head + step; x += step) {
+                float at = Math.min(x, head);
+                // Flat at both ends, so that it meets the playhead level.
+                float fade = Math.min(1, Math.min(at - left, head - at) / (18 * density));
+                double y = Math.sin(at / (6 * density) - t * 1.3) * 7 * density * swell * fade
+                        * (.75 + .25 * Math.sin(at / (37 * density) + t * .6));
+                path.lineTo(at, mid + (float) y);
+            }
+            paint.setColor(-1);
+            paint.setShader(gradient);
+            if (!song && !moving) paint.setAlpha(90);
+            canvas.drawPath(path, paint);
+            if (song) {  // The playhead
+                paint.setStyle(Paint.Style.FILL);
+                paint.setShader(null);
+                paint.setColor(INK);
+                canvas.drawCircle(head, mid, 6 * density, paint);
+            }
+            if (moving || swell > 0) nextFrame(this);
+        }
+    }
+
+    /** A gradient progress line. */
     static final class Progress extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float density;
-        private final boolean knob;
         private long start, duration;  // Of the song, as wall-clock milliseconds
         private boolean moving;
 
-        Progress(Context context, boolean knob) {
+        Progress(Context context) {
             super(context);
-            this.knob = knob;
             density = context.getResources().getDisplayMetrics().density;
         }
 
@@ -379,28 +472,19 @@ final class Ui {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float inset = knob ? 7 * density : 0;
-            float w = getWidth() - 2 * inset, y = getHeight() / 2f, half = 2 * density;
+            float w = getWidth(), y = getHeight() / 2f, half = 2 * density;
             paint.setShader(null);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0x1AFFFFFF);
-            canvas.drawRoundRect(inset, y - half, inset + w, y + half, half, half, paint);
+            canvas.drawRoundRect(0, y - half, w, y + half, half, half, paint);
             float fraction = duration <= 0 ? 0
                     : (float) (System.currentTimeMillis() - start) / duration;
-            float end = inset + w * Math.max(0, Math.min(1, fraction));
+            float end = w * Math.max(0, Math.min(1, fraction));
             if (moving && fraction < 1) postInvalidateDelayed(50);
             paint.setColor(-1);
-            paint.setShader(new LinearGradient(inset, 0, inset + w, 0, CYAN, VIOLET,
+            paint.setShader(new LinearGradient(0, 0, w, 0, CYAN, VIOLET,
                     Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(inset, y - half, end, y + half, half, half, paint);
-            if (!knob) return;
-            paint.setShader(null);
-            paint.setColor(BASE);
-            canvas.drawCircle(end, y, 6 * density, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3 * density);
-            paint.setColor(CYAN);
-            canvas.drawCircle(end, y, 5 * density, paint);
+            canvas.drawRoundRect(0, y - half, end, y + half, half, half, paint);
         }
     }
 }
