@@ -512,15 +512,20 @@ public class RadioService extends MediaBrowserService {
                 | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
                 | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                 | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH;
+        // Length and position, for car screens and Bluetooth. Only while a timed song is on.
+        long position = song != null && (state == PlaybackState.STATE_PLAYING
+                || state == PlaybackState.STATE_BUFFERING)
+                ? song.position(System.currentTimeMillis()) : -1;
         PlaybackState.Builder b = new PlaybackState.Builder()
                 .setActions(actions)
-                .setState(state, PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                .setState(state, position < 0 ? PlaybackState.PLAYBACK_POSITION_UNKNOWN : position,
                         state == PlaybackState.STATE_PLAYING ? 1f : 0f);
         if (state == PlaybackState.STATE_ERROR) b.setErrorMessage("Can't connect to " + station.name);
         session.setPlaybackState(b.build());
         session.setMetadata(new MediaMetadata.Builder()
                 .putLong(KEY_START, song == null ? 0 : song.start)
                 .putLong(KEY_DURATION, song == null ? 0 : song.duration)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, position < 0 ? -1 : song.duration)
                 .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, station.id)
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title())
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, subtitle())

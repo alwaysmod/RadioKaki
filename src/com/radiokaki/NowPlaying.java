@@ -39,6 +39,15 @@ final class NowPlaying {
         return start <= 0 || duration <= 0 || now <= start + duration + GRACE_MS;
     }
 
+    /**
+     * How far into the song the given time is, or -1 if the feed did not say when it started or
+     * how long it runs. It is by the feed's clock, so it can be ahead of the audio.
+     */
+    long position(long now) {
+        if (start <= 0 || duration <= 0) return -1;
+        return Math.max(0, Math.min(duration, now - start));
+    }
+
     /** How long to wait before asking the feed again. */
     static long pollDelay(NowPlaying song, long now) {
         if (song == null || song.start <= 0 || song.duration <= 0) return IDLE_POLL_MS;

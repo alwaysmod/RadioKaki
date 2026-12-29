@@ -29,6 +29,8 @@ public class NowPlayingTest {
         check(NowPlaying.pollDelay(n, 1_193_000) == 4_000, "near the end");
         check(NowPlaying.pollDelay(n, 1_210_000) == 4_000, "overrun");
         check(NowPlaying.pollDelay(null, 0) == 10_000, "no song");
+        check(n.position(1_050_000) == 50_000, "position in the song");
+        check(n.position(990_000) == 0 && n.position(1_230_000) == 200_000, "position kept inside");
         java.util.List<NowPlaying> two = NowPlaying.parseAll(new ByteArrayInputStream(
                 ("<l>" + song + song.replace("年度总结 ", "Earlier") + "</l>").getBytes("UTF-8")));
         check(two.size() == 2 && two.get(1).title.equals("Earlier"), "history order");
