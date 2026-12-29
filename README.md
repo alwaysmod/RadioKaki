@@ -3,6 +3,9 @@
 A small Android player for Mediacorp's radio stations: station list, live streaming, the
 standard Android media notification, artist / song title, station logos and album art. Needs Android 8 or newer.
 
+RadioKaki works with [MediaKaki](https://github.com/alwaysmod/MediaKaki), a floating media widget
+for the Screenmate One, which can show what RadioKaki is playing and control it.
+
 This is an unofficial app, not affiliated with or endorsed by Mediacorp.
 
 <p align="center">
