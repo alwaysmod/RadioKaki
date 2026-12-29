@@ -85,8 +85,9 @@ final class Artwork {
 
     private static Bitmap search(String title, String artist, String country, boolean onAir)
             throws Exception {
+        // Apple returns unrelated songs for the "[+]" some stations put between artists.
         return pick(results("search?media=music&entity=song&limit=10&country=" + country
-                + "&term=" + encode(artist + " " + title), onAir), title, artist);
+                + "&term=" + encode(artist.replace("[+]", " ") + " " + title), onAir), title, artist);
     }
 
     /**
@@ -151,7 +152,7 @@ final class Artwork {
     static byte[] get(String url) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(4000);
-        c.setReadTimeout(4000);
+        c.setReadTimeout(10_000);  // Long song lists stall on slow links.
         int status = c.getResponseCode();
         if (status == 403 || status == 429) {
             c.disconnect();
