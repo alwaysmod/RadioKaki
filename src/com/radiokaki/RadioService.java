@@ -59,6 +59,7 @@ public class RadioService extends MediaBrowserService {
     private static final String ACTION_TOGGLE = "com.radiokaki.TOGGLE";
     private static final String ACTION_NEXT = "com.radiokaki.NEXT";
     private static final String ACTION_PREVIOUS = "com.radiokaki.PREVIOUS";
+    private static final String ACTION_CLOSE = "com.radiokaki.CLOSE";
     private static final int NOTIFICATION_ID = 1;
     private static final long FAILED_POLL_MS = 10_000;
     private static final long RETRY_MS = 3_000;
@@ -156,6 +157,8 @@ public class RadioService extends MediaBrowserService {
             skip(1);
         } else if (ACTION_PREVIOUS.equals(action)) {
             skip(-1);
+        } else if (ACTION_CLOSE.equals(action)) {
+            stop();
         } else if (ACTION_BLUETOOTH.equals(action)) {
             reconnectBluetooth();
         } else if (Intent.ACTION_MEDIA_BUTTON.equals(action)) {
@@ -190,12 +193,7 @@ public class RadioService extends MediaBrowserService {
         if (bluetooth != null) return;
         BluetoothAdapter adapter = getSystemService(BluetoothManager.class).getAdapter();
         boolean resume = isActive();
-        if (resume) {
-            // Not pause(): the service has to stay in the foreground to start again.
-            release();
-            abandonAudio();
-            publish(PlaybackState.STATE_PAUSED);
-        }
+        if (resume) pause();
         boolean wasOn = adapter != null && adapter.isEnabled();
         if (adapter == null || !(wasOn ? adapter.disable() : adapter.enable())) {
             say("Could not switch Bluetooth");
@@ -346,7 +344,6 @@ public class RadioService extends MediaBrowserService {
             release();
             abandonAudio();
             publish(PlaybackState.STATE_ERROR);
-            stopForeground(Service.STOP_FOREGROUND_DETACH);
         }
     }
 
@@ -355,8 +352,9 @@ public class RadioService extends MediaBrowserService {
         if (!isActive()) return;
         release();
         abandonAudio();
+        // Stays in the foreground: Android stops an idle app's background service, and the
+        // session that car widgets read would go with it. The notification's close button ends it.
         publish(PlaybackState.STATE_PAUSED);
-        stopForeground(Service.STOP_FOREGROUND_DETACH);
     }
 
     private void stop() {
@@ -538,6 +536,7 @@ public class RadioService extends MediaBrowserService {
                 .addAction(button(active ? R.drawable.ic_pause : R.drawable.ic_play,
                         active ? "Pause" : "Play", ACTION_TOGGLE))
                 .addAction(button(R.drawable.ic_next, "Next", ACTION_NEXT))
+                .addAction(button(R.drawable.ic_close, "Close", ACTION_CLOSE))
                 .setStyle(new Notification.MediaStyle()
                         .setMediaSession(session.getSessionToken())
                         .setShowActionsInCompactView(0, 1, 2))

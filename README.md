@@ -1,6 +1,6 @@
 # RadioKaki
 
-A small player for Mediacorp's radio stations: station list, live streaming, the
+A small Android player for Mediacorp's radio stations: station list, live streaming, the
 standard Android media notification, artist / song title, station logos and album art. Needs Android 8 or newer.
 
 This is an unofficial app, not affiliated with or endorsed by Mediacorp.
