@@ -6,6 +6,8 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.provider.Settings;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.content.pm.PackageManager;
@@ -59,6 +61,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "settings";
     private static final String AUTOPLAY = "autoplay";  // Station id; absent when off.
     private static final String SAVED = "saved";        // Station ids
+    private static final String ASKED_REOPEN = "askedReopen";
     private static final String[] FILTERS = {"All", "Saved", "English", "Chinese", "Malay", "Tamil"};
     private static final int HOME = 0, NOW = 1, HISTORY = 2;
     private static final long CARDS_MS = 30_000;
@@ -79,6 +82,7 @@ public class MainActivity extends Activity {
     private int widthDp, heightDp;
     private MediaBrowser browser;
     private boolean autoplayPending;
+    private boolean updateOnReturn;  // Gone to the settings in the middle of updating
     private boolean started;
     private int screen = HOME;
     private String filter = "All";
@@ -220,7 +224,7 @@ public class MainActivity extends Activity {
         if (UPDATE.equals(intent.getAction())
                 && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
             show(HOME);
-            updater.update();
+            update();
         }
     }
 
@@ -237,6 +241,10 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updater.resume();  // Back from allowing installs.
+        if (updateOnReturn) {
+            updateOnReturn = false;
+            updater.update();
+        }
     }
 
     /** Opened from the app icon: not the notification or Recents. */
@@ -385,7 +393,7 @@ public class MainActivity extends Activity {
 
         banner = new UpdateBanner(this, ui, updater, wide, () -> startActivity(new Intent(
                 android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:" + getPackageName()))));
+                Uri.parse("package:" + getPackageName()))), this::update);
         page.addView(banner, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 18, 0, 18, 18));
 
         HorizontalScrollView chipScroll = new HorizontalScrollView(this);
@@ -1231,12 +1239,44 @@ public class MainActivity extends Activity {
     }
 
     private int autoplayIndex() {
-        return Station.indexOf(prefs().getString(AUTOPLAY, ""));
+        return autoplayStation(this);
+    }
+
+    /** The index of the station to autoplay, or -1 if autoplay is off. */
+    static int autoplayStation(Context context) {
+        return Station.indexOf(context.getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(AUTOPLAY, ""));
+    }
+
+    /** Updates, first asking once to be allowed to reopen afterwards. */
+    private void update() {
+        if (Settings.canDrawOverlays(this) || prefs().getBoolean(ASKED_REOPEN, false)) {
+            updater.update();
+            return;
+        }
+        prefs().edit().putBoolean(ASKED_REOPEN, true).apply();
+        new AlertDialog.Builder(this)
+                .setTitle("Reopen after updates?")
+                .setMessage("To come back by itself after an update, RadioKaki needs "
+                        + "\u201cDisplay over other apps\u201d.")
+                .setPositiveButton("Allow", (dialog, which) -> {
+                    try {
+                        updateOnReturn = true;
+                        startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (ActivityNotFoundException e) {
+                        updateOnReturn = false;
+                        updater.update();
+                    }
+                })
+                .setNegativeButton("Not now", (dialog, which) -> updater.update())
+                .setOnCancelListener(dialog -> updater.update())
+                .show();
     }
 
     private void showAutoplay() {
         int i = autoplayIndex();
-        autoplay.setText("Autoplay: " + (i < 0 ? "Off" : Station.ALL[i].name) + "  ▾");
+        autoplay.setText("Auto Start: " + (i < 0 ? "Off" : Station.ALL[i].name) + "  ▾");
     }
 
     private void chooseAutoplay() {
@@ -1244,7 +1284,7 @@ public class MainActivity extends Activity {
         choices[0] = "Off";
         for (int i = 0; i < Station.ALL.length; i++) choices[i + 1] = Station.ALL[i].name;
         new AlertDialog.Builder(this)
-                .setTitle("Play on app start")
+                .setTitle("Auto Start")
                 .setSingleChoiceItems(choices, autoplayIndex() + 1, (dialog, which) -> {
                     prefs().edit()
                             .putString(AUTOPLAY, which == 0 ? "" : Station.ALL[which - 1].id)

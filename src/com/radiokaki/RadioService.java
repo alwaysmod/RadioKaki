@@ -58,6 +58,7 @@ public class RadioService extends MediaBrowserService {
     static final String KEY_START = "com.radiokaki.START";
     static final String KEY_DURATION = "com.radiokaki.DURATION";
     static final String ACTION_BLUETOOTH = "com.radiokaki.BLUETOOTH";  // Reconnect it
+    static final String ACTION_AUTOPLAY = "com.radiokaki.AUTOPLAY";
     private static final String ACTION_TOGGLE = "com.radiokaki.TOGGLE";
     private static final String ACTION_NEXT = "com.radiokaki.NEXT";
     private static final String ACTION_PREVIOUS = "com.radiokaki.PREVIOUS";
@@ -164,6 +165,9 @@ public class RadioService extends MediaBrowserService {
             stop();
         } else if (ACTION_BLUETOOTH.equals(action)) {
             reconnectBluetooth();
+        } else if (ACTION_AUTOPLAY.equals(action)) {
+            int i = MainActivity.autoplayStation(this);
+            if (i >= 0 && !isActive()) play(Station.ALL[i]);
         } else if (Intent.ACTION_MEDIA_BUTTON.equals(action)) {
             KeyEvent key = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
             if (key != null && key.getAction() == KeyEvent.ACTION_DOWN) {

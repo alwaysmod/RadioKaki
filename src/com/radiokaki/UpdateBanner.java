@@ -16,7 +16,8 @@ final class UpdateBanner extends LinearLayout {
     private final TextView title, detail, later, action;
     private final Bar progress;
 
-    UpdateBanner(Context context, Ui ui, Updater updater, boolean wide, Runnable allow) {
+    UpdateBanner(Context context, Ui ui, Updater updater, boolean wide, Runnable allow,
+            Runnable update) {
         super(context);
         this.updater = updater;
         // On a narrow screen the buttons go below the words.
@@ -51,7 +52,7 @@ final class UpdateBanner extends LinearLayout {
         action.setBackground(ui.ripple(ui.gradient(20), 20));
         action.setOnClickListener(v -> {
             if (updater.state == Updater.State.NEEDS_PERMISSION) allow.run();
-            else updater.update();
+            else update.run();
         });
         buttons.addView(action, ui.margins(Ui.size(Ui.WRAP, ui.dp(40)), 12, 0, 0, 0));
         addView(buttons, ui.margins(Ui.size(wide ? Ui.WRAP : Ui.MATCH, Ui.WRAP),

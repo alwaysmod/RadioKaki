@@ -24,8 +24,14 @@ This is an unofficial app, not affiliated with or endorsed by Mediacorp.
 RadioKaki asks GitHub once a day, when you open it or while a station plays, whether there is a
 newer release, and tells you with a banner or a silent notification. You can also use
 **Check for updates** at the bottom of the station list. Nothing is downloaded until you tap
-**Update**, and Android asks you to confirm the install. The first time, you also have to allow
+**Update**, and Android asks you to confirm the install. RadioKaki reopens afterwards if you allow
+it to display over other apps. The first time, you also have to allow
 RadioKaki to install apps.
+
+## Auto Start
+
+Choose a station under **Auto Start** and it plays when you open RadioKaki. It also starts in the
+background when the device starts up.
 
 ## Stations
 
