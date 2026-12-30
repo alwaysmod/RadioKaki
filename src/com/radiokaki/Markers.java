@@ -23,6 +23,10 @@ final class Markers {
     private NowPlaying onAir;  // What filter last returned
     private String held;       // The song waiting for its marker, or null
     private long holdUntil;
+    private boolean joining = true;  // The next marker is what was already on, not a start
+    private long markerAt;           // When the marker was heard, or -1 if not at a start
+    private long heardAt = -1;       // The same for the song in heard
+    private long lag;                // How far the audio runs behind the feed's start times
 
     void reset() {
         marker = "";
@@ -32,12 +36,38 @@ final class Markers {
         proven = false;
         onAir = null;
         held = null;
+        heardAt = -1;
+        lag = 0;
+        tunedIn();
+    }
+
+    /** The stream has been joined afresh, part way through whatever is on. */
+    void tunedIn() {
+        joining = true;
+    }
+
+    /**
+     * When the song started as heard, in epoch milliseconds; {@code now} is the clock of the
+     * other methods and {@code wall} the same moment as epoch time.
+     */
+    long startedAt(NowPlaying song, long now, long wall) {
+        if (song.start <= 0) return 0;
+        if (heardAt >= 0 && key(song).equals(heard)) {
+            long start = wall - (now - heardAt);
+            lag = start - song.start;
+            return start;
+        }
+        return song.start + lag;
     }
 
     /** Takes a marker as it plays. Returns whether to ask the feed now. */
     boolean heard(String text, NowPlaying shown, long now) {
-        if (text == null || text.trim().isEmpty() || text.equals(marker)) return false;
+        if (text == null || text.trim().isEmpty()) return false;
+        boolean joined = joining;
+        joining = false;
+        if (text.equals(marker)) return false;
         marker = text;
+        markerAt = joined ? -1 : now;
         if (names(shown)) {  // The feed was ahead of the audio.
             confirm(shown);
             return false;
@@ -95,6 +125,7 @@ final class Markers {
     }
 
     private void confirm(NowPlaying song) {
+        if (!key(song).equals(heard)) heardAt = markerAt;
         heard = key(song);
         held = null;
         if (heard.equals(ended)) ended = null;

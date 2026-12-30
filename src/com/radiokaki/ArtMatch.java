@@ -14,7 +14,8 @@ final class ArtMatch {
         // Credits differ ("A & B", "A ft. B", "LBI利比"), so one shared name is enough.
         for (String a : artists(artist)) {
             for (String b : artists(foundArtist)) {
-                String x = squash(a), y = squash(b);
+                // Stations sometimes type the digit for the letter: "Ro13ert" for "Rol3ert".
+                String x = squash(a).replace('1', 'l'), y = squash(b).replace('1', 'l');
                 if (x.length() > 1 && y.length() > 1 && (x.contains(y) || y.contains(x))) return true;
             }
         }

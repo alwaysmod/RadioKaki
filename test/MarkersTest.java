@@ -15,7 +15,34 @@ public class MarkersTest {
         return NowPlaying.parseAll(new ByteArrayInputStream(xml.getBytes("UTF-8"))).get(0);
     }
 
+    /** The feed runs ahead of the audio, so a song is timed from its marker. */
+    private static void timing() throws Exception {
+        NowPlaying a = song("Alpha", 1_000_000), b = song("Bravo", 1_200_000),
+                c = song("Charlie", 1_400_000);
+        Markers m = new Markers();
+        // The first marker is the song already on when we tune in, not its start.
+        m.heard("X - Alpha", null, 5_000);
+        m.filter(a, 6_000);
+        check(m.startedAt(a, 6_000, 1_100_000) == 1_000_000, "tuned in mid-song: the feed's time");
+
+        m.heard("X - Bravo", a, 100_000);
+        m.filter(b, 130_000);  // The feed answers late; the marker still sets the time.
+        check(m.startedAt(b, 130_000, 1_271_000) == 1_241_000, "timed from the marker");
+
+        // A song its marker does not name is taken to lag as much as the last one.
+        check(m.startedAt(c, 200_000, 1_500_000) == 1_441_000, "same lag");
+
+        m.tunedIn();
+        m.heard("X - Charlie", b, 300_000);
+        m.filter(c, 301_000);
+        check(m.startedAt(c, 301_000, 1_600_000) == 1_441_000, "reconnected mid-song");
+
+        m.reset();
+        check(m.startedAt(c, 400_000, 1_700_000) == 1_400_000, "another station");
+    }
+
     public static void main(String[] args) throws Exception {
+        timing();
         NowPlaying first = song("OB-LA-DI, OB-LA-DA", 1), next = song("银耳", 2);
         Markers m = new Markers();
 

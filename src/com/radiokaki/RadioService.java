@@ -305,6 +305,7 @@ public class RadioService extends MediaBrowserService {
     // Not the platform MediaPlayer: it buffers over 20 seconds of these streams before starting.
     private void connect() {
         releasePlayer();
+        markers.tunedIn();
         ExoPlayer p = new ExoPlayer.Builder(this).build();
         player = p;
         // Audio focus is handled by this service, not the player.
@@ -421,7 +422,11 @@ public class RadioService extends MediaBrowserService {
 
     private void onMarker(String marker) {
         Log.i(TAG, "Marker: " + marker);
-        if (!isActive() || !markers.heard(marker, song, SystemClock.elapsedRealtime())) return;
+        if (!isActive()) return;
+        if (!markers.heard(marker, song, SystemClock.elapsedRealtime())) {
+            publish(state);  // It may be the start of the song shown, which sets its timing.
+            return;
+        }
         main.removeCallbacks(poll);
         pollNowPlaying();
     }
@@ -513,9 +518,12 @@ public class RadioService extends MediaBrowserService {
                 | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                 | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH;
         // Length and position, for car screens and Bluetooth. Only while a timed song is on.
+        long now = System.currentTimeMillis();
+        long start = song == null ? 0
+                : markers.startedAt(song, SystemClock.elapsedRealtime(), now);
         long position = song != null && (state == PlaybackState.STATE_PLAYING
                 || state == PlaybackState.STATE_BUFFERING)
-                ? song.position(System.currentTimeMillis()) : -1;
+                ? song.position(now, start) : -1;
         PlaybackState.Builder b = new PlaybackState.Builder()
                 .setActions(actions)
                 .setState(state, position < 0 ? PlaybackState.PLAYBACK_POSITION_UNKNOWN : position,
@@ -523,7 +531,7 @@ public class RadioService extends MediaBrowserService {
         if (state == PlaybackState.STATE_ERROR) b.setErrorMessage("Can't connect to " + station.name);
         session.setPlaybackState(b.build());
         session.setMetadata(new MediaMetadata.Builder()
-                .putLong(KEY_START, song == null ? 0 : song.start)
+                .putLong(KEY_START, start)
                 .putLong(KEY_DURATION, song == null ? 0 : song.duration)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, position < 0 ? -1 : song.duration)
                 .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, station.id)

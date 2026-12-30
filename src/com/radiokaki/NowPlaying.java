@@ -41,11 +41,12 @@ final class NowPlaying {
 
     /**
      * How far into the song the given time is, or -1 if the feed did not say when it started or
-     * how long it runs. It is by the feed's clock, so it can be ahead of the audio.
+     * how long it runs. {@code from} is when it started as heard, which can be later than the
+     * feed says: see {@link Markers#startedAt}.
      */
-    long position(long now) {
+    long position(long now, long from) {
         if (start <= 0 || duration <= 0) return -1;
-        return Math.max(0, Math.min(duration, now - start));
+        return Math.max(0, Math.min(duration, now - from));
     }
 
     /** How long to wait before asking the feed again. */
