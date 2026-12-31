@@ -21,8 +21,15 @@ import org.json.JSONObject;
  * {@link CoverBudget} returns nothing, and can be asked again later.
  */
 final class Artwork {
-    private static final LruCache<String, Object> CACHE = new LruCache<>(20);
     private static final Object NONE = new Object();  // Looked up, nothing found.
+    // Covers by size and song, up to 8 MB; or NONE by song alone.
+    private static final LruCache<String, Object> CACHE = new LruCache<String, Object>(8 << 10) {
+        @Override
+        protected int sizeOf(String key, Object cover) {
+            return cover == NONE ? 1 : Math.max(1, ((Bitmap) cover).getByteCount() >> 10);
+        }
+    };
+    private static final int LARGE = 512, SMALL = 200;  // Pixels
 
     private static final long RETRY_AFTER_MS = 60_000;  // Apple limits how often we may ask.
     private static final LruCache<String, Long> FAILED = new LruCache<>(20);
@@ -38,7 +45,7 @@ final class Artwork {
 
     private static final class OverBudget extends Exception {}
 
-    /** The cover for a list of songs. Returns null if there is no confident match, or for now. */
+    /** A small cover, for a list of songs. Returns null if there is no confident match, or for now. */
     static Bitmap find(String title, String artist) {
         return find(title, artist, false);
     }
@@ -50,13 +57,16 @@ final class Artwork {
 
     private static Bitmap find(String title, String artist, boolean onAir) {
         String key = title + '\n' + artist;
-        Object cached = CACHE.get(key);
-        if (cached != null) return cached == NONE ? null : (Bitmap) cached;
+        if (CACHE.get(key) == NONE) return null;
+        Object cached = CACHE.get(LARGE + "\n" + key);
+        if (cached == null && !onAir) cached = CACHE.get(SMALL + "\n" + key);
+        if (cached != null) return (Bitmap) cached;
         Long failed = FAILED.get(key);
         if (failed != null && SystemClock.elapsedRealtime() - failed < RETRY_AFTER_MS) return null;
         try {
             Bitmap found = search(title, artist, onAir);
-            CACHE.put(key, found == null ? NONE : found);
+            if (found == null) CACHE.put(key, NONE);
+            else CACHE.put((onAir ? LARGE : SMALL) + "\n" + key, found);
             return found;
         } catch (OverBudget e) {
             return null;  // Not a failure: nothing was asked.
@@ -69,7 +79,9 @@ final class Artwork {
 
     /** Whether a lookup has completed, with or without a match. */
     static boolean known(String title, String artist) {
-        return CACHE.get(title + '\n' + artist) != null;
+        String key = title + '\n' + artist;
+        return CACHE.get(key) != null || CACHE.get(LARGE + "\n" + key) != null
+                || CACHE.get(SMALL + "\n" + key) != null;
     }
 
     private static Bitmap search(String title, String artist, boolean onAir) throws Exception {
@@ -87,7 +99,7 @@ final class Artwork {
             throws Exception {
         // Apple returns unrelated songs for the "[+]" some stations put between artists.
         return pick(results("search?media=music&entity=song&limit=10&country=" + country
-                + "&term=" + encode(artist.replace("[+]", " ") + " " + title), onAir), title, artist);
+                + "&term=" + encode(artist.replace("[+]", " ") + " " + title), onAir), title, artist, onAir);
     }
 
     /**
@@ -100,7 +112,7 @@ final class Artwork {
                 + encode(ArtMatch.artists(artist)[0]), onAir);
         if (artists.length() == 0) return null;
         return pick(results("lookup?entity=song&limit=200&country=SG&id="
-                + artists.getJSONObject(0).getLong("artistId"), onAir), title, artist);
+                + artists.getJSONObject(0).getLong("artistId"), onAir), title, artist, onAir);
     }
 
     private static JSONArray results(String query, boolean onAir) throws Exception {
@@ -113,7 +125,9 @@ final class Artwork {
                 BUDGET.refused(SystemClock.elapsedRealtime());
                 throw e;
             }
-            ANSWERS.put(query, answer);
+            JSONArray results = new JSONObject(answer).getJSONArray("results");
+            ANSWERS.put(query, answer);  // Only a readable one is kept.
+            return results;
         }
         return new JSONObject(answer).getJSONArray("results");
     }
@@ -123,14 +137,20 @@ final class Artwork {
     }
 
     /** The cover of the first result that is this song, or null. */
-    private static Bitmap pick(JSONArray results, String title, String artist) throws Exception {
+    private static Bitmap pick(JSONArray results, String title, String artist, boolean onAir)
+            throws Exception {
+        title = simplified(title);
+        artist = simplified(artist);
+        int size = onAir ? LARGE : SMALL;
         for (int i = 0; i < results.length(); i++) {
             JSONObject r = results.getJSONObject(i);
             String image = r.optString("artworkUrl100");
-            if (!image.isEmpty() && ArtMatch.matches(simplified(title), simplified(artist),
+            if (!image.isEmpty() && ArtMatch.matches(title, artist,
                     simplified(r.optString("trackName")), simplified(r.optString("artistName")))) {
-                byte[] bytes = get(image.replace("100x100bb", "512x512bb"));
-                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                byte[] bytes = get(image.replace("100x100bb", size + "x" + size + "bb"));
+                Bitmap cover = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                if (cover == null) throw new IOException("Unreadable cover");  // Try again later.
+                return cover;
             }
         }
         return null;
@@ -139,7 +159,15 @@ final class Artwork {
     /** Stations write Simplified Chinese, the Taiwan store Traditional. */
     private static String simplified(String s) {
         if (Build.VERSION.SDK_INT < 29) return s;
-        return Transliterator.getInstance("Traditional-Simplified").transliterate(s);
+        synchronized (Chinese.SIMPLIFIER) {
+            return Chinese.SIMPLIFIER.transliterate(s);
+        }
+    }
+
+    /** Slow to make, so there is one. Separate, as older versions of Android do not have it. */
+    private static final class Chinese {
+        static final Transliterator SIMPLIFIER =
+                Transliterator.getInstance("Traditional-Simplified");
     }
 
     /** A server saying we ask too often. */

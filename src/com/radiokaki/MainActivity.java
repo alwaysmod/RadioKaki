@@ -81,6 +81,9 @@ public class MainActivity extends Activity {
     private Ui ui;
     private int widthDp, heightDp;
     private MediaBrowser browser;
+    // As last reported. Asking the controller instead fetches the pictures again every time.
+    private MediaMetadata metadata;
+    private PlaybackState playback;
     private boolean autoplayPending;
     private boolean updateOnReturn;  // Gone to the settings in the middle of updating
     private boolean started;
@@ -137,10 +140,18 @@ public class MainActivity extends Activity {
     private Ui.Progress onAirProgress;
     private LinearLayout history;
     private String historyStation = "";
+    private String shownHistory;  // What the list shows, or null for a message
 
     private final MediaController.Callback updates = new MediaController.Callback() {
-        @Override public void onPlaybackStateChanged(PlaybackState state) { render(); }
-        @Override public void onMetadataChanged(MediaMetadata metadata) { render(); }
+        @Override public void onPlaybackStateChanged(PlaybackState state) {
+            playback = state;
+            render();
+        }
+
+        @Override public void onMetadataChanged(MediaMetadata now) {
+            metadata = now;
+            render();
+        }
     };
 
     private final Runnable tick = new Runnable() {
@@ -189,6 +200,9 @@ public class MainActivity extends Activity {
                                 browser.getSessionToken());
                         setMediaController(c);
                         c.registerCallback(updates);
+                        metadata = c.getMetadata();
+                        playback = c.getPlaybackState();
+                        if (screen != HOME) pollHistory();
                         render();
                         startAutoplay(c);
                     }
@@ -279,8 +293,7 @@ public class MainActivity extends Activity {
         prefs().registerOnSharedPreferenceChangeListener(settings);
         fillGrid();
         tick.run();
-        pollCards();
-        if (screen == HISTORY) pollHistory();
+        pollCards();  // The song list waits for the connection, which tells the station.
     }
 
     @Override
@@ -355,7 +368,7 @@ public class MainActivity extends Activity {
             in.setScaleY(1);
         }
         main.removeCallbacks(pollHistory);
-        if (next == HISTORY && started) pollHistory();
+        if (next != HOME) pollHistory();
         render();
     }
 
@@ -391,9 +404,8 @@ public class MainActivity extends Activity {
             page.addView(buttons, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 18, 0, 18, 24));
         }
 
-        banner = new UpdateBanner(this, ui, updater, wide, () -> startActivity(new Intent(
-                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:" + getPackageName()))), this::update);
+        banner = new UpdateBanner(this, ui, updater, wide, this::allowInstalls,
+                this::update);
         page.addView(banner, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 18, 0, 18, 18));
 
         HorizontalScrollView chipScroll = new HorizontalScrollView(this);
@@ -481,7 +493,7 @@ public class MainActivity extends Activity {
         // The card starts the station and opens it; the button on its cover only plays or pauses.
         hero.setOnClickListener(v -> {
             MediaController c = getMediaController();
-            if (c != null && !isActive(state(c))) c.getTransportControls().play();
+            if (c != null && !isActive(state())) c.getTransportControls().play();
             show(NOW);
         });
 
@@ -901,6 +913,7 @@ public class MainActivity extends Activity {
     }
 
     private void note(String message) {
+        shownHistory = null;
         history.removeAllViews();
         TextView t = ui.body(13, 400, Ui.ink(.55f));
         t.setText(message);
@@ -908,8 +921,17 @@ public class MainActivity extends Activity {
     }
 
     private void showHistory(List<NowPlaying> list) {
-        history.removeAllViews();
         SimpleDateFormat clock = clock();
+        StringBuilder all = new StringBuilder(clock.toPattern());
+        for (NowPlaying song : list) {
+            all.append('\n').append(song.start).append(' ').append(song.duration)
+                    .append('\n').append(song.title).append('\n').append(song.artist);
+        }
+        if (all.toString().equals(shownHistory)) {
+            for (NowPlaying song : list) loadThumb(song);  // Those still missing
+            return;
+        }
+        history.removeAllViews();
         int[] tints = {0xFF0E7490, 0xFF6D28D9, 0xFF9D2463, 0xFF274690, 0xFF0F766E};
         for (NowPlaying song : list) {
             LinearLayout row = ui.row();
@@ -928,7 +950,7 @@ public class MainActivity extends Activity {
                 tile.setColorFilter(Ui.ink(.85f));
                 tile.setBackground(ui.fill(tints[(key.hashCode() & 0x7fffffff) % tints.length], 12));
                 tile.setPadding(ui.dp(11), ui.dp(11), ui.dp(11), ui.dp(11));
-                if (thumb == null && screen == HISTORY) loadThumb(song, key);
+                loadThumb(song);
             }
             row.addView(tile, Ui.size(ui.dp(42), ui.dp(42)));
             LinearLayout text = ui.column();
@@ -948,12 +970,15 @@ public class MainActivity extends Activity {
             history.addView(rule, Ui.size(Ui.MATCH, ui.dp(1)));
         }
         if (list.isEmpty()) note("This station hasn't published any earlier songs.");
+        else shownHistory = all.toString();
     }
 
     // Data
 
-    private void loadThumb(NowPlaying song, String key) {
-        if (!loading.add(key)) return;
+    /** Looks up a cover for the list, unless that has been done or nobody would see it. */
+    private void loadThumb(NowPlaying song) {
+        String key = song.title + '\n' + song.artist;
+        if (screen != HISTORY || thumbs.get(key) != null || !loading.add(key)) return;
         int size = ui.dp(42);
         covers.execute(() -> {
             Bitmap cover = Artwork.find(song.title, song.artist);
@@ -963,11 +988,15 @@ public class MainActivity extends Activity {
                 loading.remove(key);
                 if (result == null) return;
                 thumbs.put(key, result);
-                ImageView tile = history.findViewWithTag(key);
-                if (tile == null || !(result instanceof Bitmap)) return;
-                tile.setPadding(0, 0, 0, 0);
-                tile.clearColorFilter();
-                tile.setImageBitmap((Bitmap) result);
+                if (!(result instanceof Bitmap)) return;
+                // A song can be listed more than once.
+                for (int i = 0; i < history.getChildCount(); i++) {
+                    ImageView tile = history.getChildAt(i).findViewWithTag(key);
+                    if (tile == null) continue;
+                    tile.setPadding(0, 0, 0, 0);
+                    tile.clearColorFilter();
+                    tile.setImageBitmap((Bitmap) result);
+                }
             });
         });
     }
@@ -988,7 +1017,7 @@ public class MainActivity extends Activity {
                     }
                     runOnUiThread(() -> {
                         songs[index] = song;
-                        renderCards();
+                        if (started) renderCards();
                     });
                 });
             }
@@ -999,7 +1028,7 @@ public class MainActivity extends Activity {
     /** The selected station's earlier songs, for the history screen and the teaser. */
     private void pollHistory() {
         main.removeCallbacks(pollHistory);
-        if (!started) return;
+        if (!started || getMediaController() == null) return;  // Called again once connected.
         Station station = current();
         if (!station.id.equals(historyStation)) {
             historyStation = station.id;
@@ -1012,16 +1041,16 @@ public class MainActivity extends Activity {
                 found = new ArrayList<>(NowPlaying.fetch(station.nowPlaying, HISTORY_COUNT));
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    if (station == current() && history.getChildCount() < 2) {
+                    if (started && station == current() && history.getChildCount() < 2) {
                         note("Can't load the song list. Trying again shortly.");
                     }
                 });
                 return;
             }
             // The song on air has its own card.
-            if (NowPlaying.onAir(found, System.currentTimeMillis()) != null) found.remove(0);
+            if (NowPlaying.onAir(found, ServerClock.now()) != null) found.remove(0);
             runOnUiThread(() -> {
-                if (station != current()) return;
+                if (!started || station != current()) return;
                 showHistory(found);
                 showLastPlayed(station, found.isEmpty() ? null : found.get(0));
             });
@@ -1032,16 +1061,14 @@ public class MainActivity extends Activity {
     // State shown on screen
 
     private Station current() {
-        MediaController c = getMediaController();
-        MediaMetadata m = c == null ? null : c.getMetadata();
+        MediaMetadata m = metadata;
         int i = m == null ? -1
                 : Station.indexOf(m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID));
         return Station.ALL[Math.max(0, i)];
     }
 
-    private static int state(MediaController c) {
-        PlaybackState s = c == null ? null : c.getPlaybackState();
-        return s == null ? PlaybackState.STATE_NONE : s.getState();
+    private int state() {
+        return playback == null ? PlaybackState.STATE_NONE : playback.getState();
     }
 
     private static boolean isActive(int state) {
@@ -1049,9 +1076,8 @@ public class MainActivity extends Activity {
     }
 
     private void render() {
-        MediaController c = getMediaController();
-        MediaMetadata m = c == null ? null : c.getMetadata();
-        int state = state(c);
+        MediaMetadata m = metadata;
+        int state = state();
         Station station = current();
         boolean active = isActive(state);
         boolean playing = state == PlaybackState.STATE_PLAYING;
@@ -1145,8 +1171,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderCards() {
-        MediaController c = getMediaController();
-        boolean chosen = state(c) != PlaybackState.STATE_NONE;
+        boolean chosen = state() != PlaybackState.STATE_NONE;
         Station playing = current();
         for (int i = 0; i < cards.length; i++) {
             boolean on = chosen && Station.ALL[i] == playing;
@@ -1157,30 +1182,27 @@ public class MainActivity extends Activity {
                         : ui.box(0x0DFFFFFF, 0x17FFFFFF, 22), 22));
             }
             NowPlaying song = songs[i];
-            cardSongs[i].setText(song == null || !song.current(System.currentTimeMillis())
+            cardSongs[i].setText(song == null || !song.current(ServerClock.now())
                     ? "Live radio" : song.title + " — " + song.artist);
         }
     }
 
     /** Position within the song, from the times the station publishes. */
     private void renderProgress() {
-        MediaController c = getMediaController();
-        MediaMetadata m = c == null ? null : c.getMetadata();
+        MediaMetadata m = metadata;
         long start = m == null ? 0 : m.getLong(RadioService.KEY_START);
         long duration = m == null ? 0 : m.getLong(RadioService.KEY_DURATION);
-        boolean known = start > 0 && duration > 0 && isActive(state(c));
+        boolean known = start > 0 && duration > 0 && isActive(state());
         long elapsed = known
-                ? Math.max(0, Math.min(duration, System.currentTimeMillis() - start)) : 0;
+                ? Math.max(0, Math.min(duration, ServerClock.now() - start)) : 0;
         npTiming.setVisibility(known ? View.VISIBLE : View.INVISIBLE);
         onAirProgress.setVisibility(known ? View.VISIBLE : View.GONE);
-        onAirTime.setText("");
+        onAirTime.setText(known ? minutes(elapsed) : "");
         npWave.setSong(known ? start : 0, known ? duration : 0);
         if (!known) return;
-        boolean moving = isActive(state(c));
-        onAirProgress.set(start, duration, moving);
+        onAirProgress.set(start, duration);
         npElapsed.setText(minutes(elapsed));
         npTotal.setText(minutes(duration));
-        onAirTime.setText(minutes(elapsed));
     }
 
     private static String minutes(long ms) {
@@ -1199,8 +1221,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[] {Manifest.permission.BLUETOOTH_CONNECT}, BLUETOOTH);
             return;
         }
-        startForegroundService(new Intent(this, RadioService.class)
-                .setAction(RadioService.ACTION_BLUETOOTH));
+        startForegroundService(RadioService.bluetoothIntent(this));
     }
 
     @Override
@@ -1214,7 +1235,7 @@ public class MainActivity extends Activity {
     private void toggle() {
         MediaController c = getMediaController();
         if (c == null) return;
-        if (isActive(state(c))) c.getTransportControls().pause();
+        if (isActive(state())) c.getTransportControls().pause();
         else c.getTransportControls().play();
     }
 
@@ -1246,6 +1267,17 @@ public class MainActivity extends Activity {
     static int autoplayStation(Context context) {
         return Station.indexOf(context.getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getString(AUTOPLAY, ""));
+    }
+
+    /** Opens the setting that lets this app install its updates. */
+    private void allowInstalls() {
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "This device has no such setting. Install the update from "
+                    + "the project page instead.", Toast.LENGTH_LONG).show();
+        }
     }
 
     /** Updates, first asking once to be allowed to reopen afterwards. */
@@ -1301,7 +1333,7 @@ public class MainActivity extends Activity {
         if (!autoplayPending) return;
         autoplayPending = false;
         int i = autoplayIndex();
-        if (i >= 0 && !isActive(state(c))) {
+        if (i >= 0 && !isActive(state())) {
             c.getTransportControls().playFromMediaId(Station.ALL[i].id, null);
         }
     }

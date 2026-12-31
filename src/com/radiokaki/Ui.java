@@ -412,7 +412,7 @@ final class Ui {
             float mid = getHeight() / 2f, left = 7 * density, right = getWidth() - 7 * density;
             boolean song = duration > 0;
             float head = !song ? right : left + (right - left) * Math.max(0, Math.min(1,
-                    (float) (System.currentTimeMillis() - start) / duration));
+                    (float) (ServerClock.now() - start) / duration));
             long time = SystemClock.uptimeMillis();
             long passed = drawn == 0 ? 0 : Math.min(100, time - drawn);
             drawn = time;
@@ -450,24 +450,27 @@ final class Ui {
         }
     }
 
-    /** A gradient progress line. */
+    /** A gradient progress line. Set again every second, which moves it along. */
     static final class Progress extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float density;
+        private Shader gradient;
         private long start, duration;  // Of the song, as wall-clock milliseconds
-        private boolean moving;
 
         Progress(Context context) {
             super(context);
             density = context.getResources().getDisplayMetrics().density;
         }
 
-        /** Follows the song by itself while {@code moving}. */
-        void set(long start, long duration, boolean moving) {
+        void set(long start, long duration) {
             this.start = start;
             this.duration = duration;
-            this.moving = moving;
             invalidate();
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldWidth, int oldHeight) {
+            gradient = new LinearGradient(0, 0, w, 0, CYAN, VIOLET, Shader.TileMode.CLAMP);
         }
 
         @Override
@@ -478,12 +481,10 @@ final class Ui {
             paint.setColor(0x1AFFFFFF);
             canvas.drawRoundRect(0, y - half, w, y + half, half, half, paint);
             float fraction = duration <= 0 ? 0
-                    : (float) (System.currentTimeMillis() - start) / duration;
+                    : (float) (ServerClock.now() - start) / duration;
             float end = w * Math.max(0, Math.min(1, fraction));
-            if (moving && fraction < 1) postInvalidateDelayed(50);
             paint.setColor(-1);
-            paint.setShader(new LinearGradient(0, 0, w, 0, CYAN, VIOLET,
-                    Shader.TileMode.CLAMP));
+            paint.setShader(gradient);
             canvas.drawRoundRect(0, y - half, end, y + half, half, half, paint);
         }
     }

@@ -25,8 +25,10 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -45,13 +47,14 @@ final class Schedule {
     };
 
     private static final LruCache<String, Bitmap> PICTURES = new LruCache<>(6);
+    private static final LruCache<String, Long> FAILED = new LruCache<>(50);  // Pictures, and when
     private static Map<String, List<Show>> timetable = new HashMap<>();
     private static LocalDate fetched;  // Day the timetable in memory was downloaded
     private static long retryAt;
 
     /** The programme on a station now. The timetable is saved in the given directory. */
     static synchronized Show onAir(File directory, Station station) {
-        ZonedDateTime now = ZonedDateTime.now(SINGAPORE);
+        ZonedDateTime now = Instant.ofEpochMilli(ServerClock.now()).atZone(SINGAPORE);
         if (!now.toLocalDate().equals(fetched)) load(new File(directory, "timetable.json"),
                 now.toLocalDate());
         List<Show> shows = timetable.get(Show.stationKey(station.name));
@@ -89,10 +92,30 @@ final class Schedule {
             File part = new File(saved.getPath() + ".part");
             Files.write(part.toPath(), slim.getBytes("UTF-8"));
             Files.move(part.toPath(), saved.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            saved.setLastModified(ServerClock.now());  // Read back as the day it is from.
+            prune(saved.getParentFile());
         } catch (Exception e) {
             Log.w("RadioKaki", "Timetable lookup failed", e);
             retryAt = SystemClock.elapsedRealtime() + RETRY_AFTER_MS;
         }
+    }
+
+    /** Deletes the pictures of programmes no longer in the timetable. */
+    private static void prune(File directory) throws Exception {
+        Set<String> used = new HashSet<>();
+        for (List<Show> shows : timetable.values()) {
+            for (Show show : shows) used.add(fileName(show.photo));
+        }
+        File[] files = directory.listFiles((d, name) -> name.startsWith("programme-"));
+        if (used.isEmpty() || files == null) return;
+        for (File file : files) {
+            if (!used.contains(file.getName())) file.delete();
+        }
+    }
+
+    /** Named after the link, which changes when the picture does. */
+    private static String fileName(String photo) throws Exception {
+        return "programme-" + hash(photo) + ".jpg";
     }
 
     /** Only what is read from the feed: a small part of it. */
@@ -174,16 +197,17 @@ final class Schedule {
         if (show.photo.isEmpty()) return null;
         Bitmap cached = PICTURES.get(show.photo);
         if (cached != null) return cached;
+        Long failed = FAILED.get(show.photo);
+        if (failed != null && SystemClock.elapsedRealtime() - failed < RETRY_AFTER_MS) return null;
         try {
-            // Named after the link, which changes when the picture does.
-            File saved = new File(directory, "programme-" + hash(show.photo) + ".jpg");
+            File saved = new File(directory, fileName(show.photo));
             Bitmap square = BitmapFactory.decodeFile(saved.getPath());
             if (square != null) {
                 Log.i("RadioKaki", "Programme picture read from disk");
             } else {
                 byte[] bytes = Artwork.get(show.photo);
                 Bitmap wide = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                if (wide == null) return null;
+                if (wide == null) throw new IOException("Unreadable picture");
                 square = square(wide);
                 save(square, saved);
             }
@@ -191,6 +215,7 @@ final class Schedule {
             return square;
         } catch (Exception e) {
             Log.w("RadioKaki", "Programme picture failed", e);
+            FAILED.put(show.photo, SystemClock.elapsedRealtime());
             return null;
         }
     }

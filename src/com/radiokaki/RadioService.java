@@ -25,6 +25,9 @@ import android.media.MediaMetadata;
 import android.media.browse.MediaBrowser;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -41,7 +44,9 @@ import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.extractor.metadata.icy.IcyInfo;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -57,7 +62,10 @@ public class RadioService extends MediaBrowserService {
     private static final String ROOT = "root";
     static final String KEY_START = "com.radiokaki.START";
     static final String KEY_DURATION = "com.radiokaki.DURATION";
-    static final String ACTION_BLUETOOTH = "com.radiokaki.BLUETOOTH";  // Reconnect it
+    private static final String ACTION_BLUETOOTH = "com.radiokaki.BLUETOOTH";  // Reconnect it
+    // Car apps must be able to reach this service, but only this app may switch Bluetooth.
+    private static final String KEY_SECRET = "com.radiokaki.SECRET";
+    private static final String SECRET = UUID.randomUUID().toString();
     static final String ACTION_AUTOPLAY = "com.radiokaki.AUTOPLAY";
     private static final String ACTION_TOGGLE = "com.radiokaki.TOGGLE";
     private static final String ACTION_NEXT = "com.radiokaki.NEXT";
@@ -67,19 +75,26 @@ public class RadioService extends MediaBrowserService {
     private static final long FAILED_POLL_MS = 10_000;
     private static final long RETRY_MS = 3_000;
     private static final int MAX_RETRIES = 10;  // About two minutes, enough for a tunnel.
+    // After those, how long the network coming back still restarts the radio.
+    private static final long WAIT_MS = 30 * 60_000;
+    private static final long IDLE_MS = 5_000;  // For a command to start something playing
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService network = Executors.newSingleThreadExecutor();
+    // Two, so a slow lookup for a station just left does not hold up the next one's.
+    private final ExecutorService network = Executors.newFixedThreadPool(2);
     // Separate, so a slow timetable or picture download does not hold up the song check.
     private final ExecutorService programmes = Executors.newSingleThreadExecutor();
     private final Runnable poll = this::pollNowPlaying;
     private final Runnable retry = this::connect;
+    private final Runnable leaveIfIdle = this::leaveIfIdle;
+    private final Runnable stopWaiting = this::stopWaiting;
 
     private MediaSession session;
     private AudioManager audio;
     private AudioFocusRequest focus;
     private ExoPlayer player;
     private Station station = Station.ALL[0];
+    private volatile int polls;  // Counts the song checks: only the latest one matters
     private NowPlaying song;
     private final Markers markers = new Markers();
     private Bitmap art;    // Cover of the current song, or null
@@ -90,6 +105,8 @@ public class RadioService extends MediaBrowserService {
     private int retries;
     private boolean resumeOnFocusGain;
     private boolean noisyRegistered;
+    private int lastStart;
+    private long waitUntil;  // While waiting for the network after giving up, else 0
 
     /** Headphones unplugged or Bluetooth dropped. */
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
@@ -152,6 +169,7 @@ public class RadioService extends MediaBrowserService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        lastStart = startId;
         // A foreground-service start must be answered with startForeground.
         showForeground();
         String action = intent == null ? null : intent.getAction();
@@ -164,7 +182,7 @@ public class RadioService extends MediaBrowserService {
         } else if (ACTION_CLOSE.equals(action)) {
             stop();
         } else if (ACTION_BLUETOOTH.equals(action)) {
-            reconnectBluetooth();
+            if (SECRET.equals(intent.getStringExtra(KEY_SECRET))) reconnectBluetooth();
         } else if (ACTION_AUTOPLAY.equals(action)) {
             int i = MainActivity.autoplayStation(this);
             if (i >= 0 && !isActive()) play(Station.ALL[i]);
@@ -174,14 +192,33 @@ public class RadioService extends MediaBrowserService {
                 session.getController().dispatchMediaButtonEvent(key);
             }
         }
+        // Not at once: a media button reaches the session a little later.
+        main.removeCallbacks(leaveIfIdle);
+        main.postDelayed(leaveIfIdle, IDLE_MS);
         return START_NOT_STICKY;
+    }
+
+    /** Takes the notification away again if the command it came with played nothing. */
+    private void leaveIfIdle() {
+        if (bluetooth == null && (state == PlaybackState.STATE_NONE
+                || state == PlaybackState.STATE_STOPPED)) {
+            leave();
+        }
+    }
+
+    /** Ends the service, unless Bluetooth is still to be switched back on. */
+    private void leave() {
+        stopForeground(Service.STOP_FOREGROUND_REMOVE);
+        getSystemService(NotificationManager.class).cancel(NOTIFICATION_ID);
+        // Not if there has been another start, which must still be answered.
+        if (bluetooth == null) stopSelf(lastStart);
     }
 
     @Override
     public void onDestroy() {
-        if (bluetooth != null) main.removeCallbacks(bluetooth);
         state = PlaybackState.STATE_NONE;  // Ignore now-playing replies still in flight.
         release();
+        main.removeCallbacksAndMessages(null);
         abandonAudio();
         network.shutdownNow();
         programmes.shutdownNow();
@@ -193,12 +230,20 @@ public class RadioService extends MediaBrowserService {
 
     private static final long BLUETOOTH_STEP_MS = 500, BLUETOOTH_LIMIT_MS = 30_000;
     private Runnable bluetooth;  // Set while reconnecting
+    private boolean resumeAfterBluetooth;
+
+    /** For this app only: carries the secret. */
+    static Intent bluetoothIntent(Context context) {
+        return new Intent(context, RadioService.class).setAction(ACTION_BLUETOOTH)
+                .putExtra(KEY_SECRET, SECRET);
+    }
 
     /** Switches Bluetooth off and on, then carries on playing if it was. */
     @SuppressWarnings({"deprecation", "MissingPermission"})
     private void reconnectBluetooth() {
         if (bluetooth != null) return;
-        BluetoothAdapter adapter = getSystemService(BluetoothManager.class).getAdapter();
+        BluetoothManager manager = getSystemService(BluetoothManager.class);
+        BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
         boolean resume = isActive();
         if (resume) pause();
         boolean wasOn = adapter != null && adapter.isEnabled();
@@ -207,6 +252,7 @@ public class RadioService extends MediaBrowserService {
             if (resume) play(station);
             return;
         }
+        resumeAfterBluetooth = resume;  // Unless paused or closed in the meantime.
         say("Reconnecting Bluetooth…");
         long deadline = SystemClock.elapsedRealtime() + BLUETOOTH_LIMIT_MS;
         bluetooth = new Runnable() {
@@ -222,7 +268,8 @@ public class RadioService extends MediaBrowserService {
                 bluetooth = null;
                 // Stays paused if the car did not come back, rather than blaring from the unit.
                 if (!connected) say("Bluetooth audio did not reconnect");
-                else if (resume && !isActive()) play(station);
+                else if (resumeAfterBluetooth && !isActive()) play(station);
+                leaveIfIdle();
             }
         };
         main.postDelayed(bluetooth, BLUETOOTH_STEP_MS);
@@ -282,6 +329,7 @@ public class RadioService extends MediaBrowserService {
         logo = null;
         retries = 0;
         resumeOnFocusGain = false;
+        resumeAfterBluetooth = false;
         getSharedPreferences(TAG, MODE_PRIVATE).edit().putString("station", next.id).apply();
         release();
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
@@ -324,6 +372,7 @@ public class RadioService extends MediaBrowserService {
                 if (player != p) return;
                 if (playbackState == Player.STATE_READY) {
                     retries = 0;
+                    unwatchNetwork();
                     publish(PlaybackState.STATE_PLAYING);
                 } else if (playbackState == Player.STATE_BUFFERING) {
                     publish(PlaybackState.STATE_BUFFERING);
@@ -355,19 +404,79 @@ public class RadioService extends MediaBrowserService {
 
     private void reconnect() {
         releasePlayer();
+        watchNetwork();
         if (retries++ < MAX_RETRIES) {
             publish(PlaybackState.STATE_BUFFERING);
             main.postDelayed(retry, RETRY_MS * Math.min(retries, 5));
         } else {
-            release();
-            abandonAudio();
+            // Audio focus and the headphone check stay, to know if playing is still wanted.
+            main.removeCallbacks(poll);
+            waitUntil = SystemClock.elapsedRealtime() + WAIT_MS;
+            main.postDelayed(stopWaiting, WAIT_MS);
             publish(PlaybackState.STATE_ERROR);
         }
     }
 
+    private void stopWaiting() {
+        release();
+        abandonAudio();
+    }
+
+    // Set while the network is watched: whether it works, and which it is.
+    private boolean watching, usable;
+    private Network current;
+    private final ConnectivityManager.NetworkCallback watcher =
+            new ConnectivityManager.NetworkCallback() {
+        @Override
+        public void onCapabilitiesChanged(Network now, NetworkCapabilities can) {
+            boolean works = can.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            boolean back = works && !(usable && now.equals(current));
+            usable = works;
+            current = now;
+            if (back && watching) networkBack();
+        }
+
+        @Override
+        public void onLost(Network lost) {
+            usable = false;
+        }
+    };
+
+    private void watchNetwork() {
+        if (watching) return;
+        ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+        current = manager.getActiveNetwork();
+        NetworkCapabilities can = manager.getNetworkCapabilities(current);
+        usable = can != null && can.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        watching = true;
+        manager.registerDefaultNetworkCallback(watcher, main);
+    }
+
+    private void unwatchNetwork() {
+        if (!watching) return;
+        watching = false;
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(watcher);
+    }
+
+    /** Connects without waiting for the next retry, or again after the last. */
+    private void networkBack() {
+        if (state == PlaybackState.STATE_BUFFERING && player == null) {
+            connect();
+        } else if (waitUntil != 0) {
+            // The timer behind stopWaiting stands still while the device sleeps.
+            if (SystemClock.elapsedRealtime() < waitUntil) play(station);
+            else stopWaiting();
+        }
+    }
+
     private void pause() {
+        boolean holding = resumeOnFocusGain;
         resumeOnFocusGain = false;  // Even if already silent, e.g. paused during a call.
-        if (!isActive()) return;
+        resumeAfterBluetooth = false;
+        if (!isActive() && waitUntil == 0) {
+            if (holding) abandonAudio();
+            return;
+        }
         release();
         abandonAudio();
         // Stays in the foreground: Android stops an idle app's background service, and the
@@ -377,18 +486,20 @@ public class RadioService extends MediaBrowserService {
 
     private void stop() {
         resumeOnFocusGain = false;
+        resumeAfterBluetooth = false;
         release();
         abandonAudio();
         publish(PlaybackState.STATE_STOPPED);
         session.setActive(false);
-        stopForeground(Service.STOP_FOREGROUND_REMOVE);
-        getSystemService(NotificationManager.class).cancel(NOTIFICATION_ID);
-        stopSelf();
+        leave();
     }
 
     /** Frees the stream and its helpers, leaving audio focus alone. */
     private void release() {
         main.removeCallbacks(poll);
+        main.removeCallbacks(stopWaiting);
+        waitUntil = 0;
+        unwatchNetwork();
         releasePlayer();
         if (noisyRegistered) {
             unregisterReceiver(noisy);
@@ -411,7 +522,8 @@ public class RadioService extends MediaBrowserService {
     private void onFocusChange(int change) {
         if (change == AudioManager.AUDIOFOCUS_LOSS) {
             pause();
-        } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT && isActive()) {
+        } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                && (isActive() || waitUntil != 0)) {
             // Phone call or similar: stop, and rejoin live afterwards. Keep the focus request.
             release();
             resumeOnFocusGain = true;
@@ -438,7 +550,9 @@ public class RadioService extends MediaBrowserService {
     private void pollNowPlaying() {
         Updater.of(this).check(false);  // Also looked for while playing.
         Station polled = station;
+        int number = ++polls;
         network.execute(() -> {
+            if (number != polls) return;  // The station was changed while this one waited.
             NowPlaying result = null;
             boolean ok = true;
             try {
@@ -448,10 +562,11 @@ public class RadioService extends MediaBrowserService {
             }
             NowPlaying latest = result;
             // Looked up before publishing, so Bluetooth gets title and cover in one track change.
+            if (number != polls) return;
             Bitmap cover = latest == null ? null : Artwork.findOnAir(latest.title, latest.artist);
             boolean succeeded = ok;
             main.post(() -> {
-                if (polled != station || !isActive()) return;
+                if (number != polls || !isActive()) return;
                 long delay = FAILED_POLL_MS;
                 if (succeeded) {
                     song = markers.filter(latest, SystemClock.elapsedRealtime());
@@ -461,7 +576,7 @@ public class RadioService extends MediaBrowserService {
                     publish(state);
                     if (song == null) lookUpProgramme(polled);
                     delay = markers.delay(
-                            NowPlaying.pollDelay(song, System.currentTimeMillis()), song);
+                            NowPlaying.pollDelay(song, ServerClock.now()), song);
                 } else {
                     markers.failed();
                 }
@@ -515,6 +630,18 @@ public class RadioService extends MediaBrowserService {
         return logo;
     }
 
+    // What was last published, to leave out updates that change nothing.
+    private int sentState = -1;
+    private long sentStart, sentPosition, sentAt;
+    private List<Object> sentDetails;
+
+    /** Whether the position is where the last one published has got to by itself. */
+    private boolean expected(long position, long elapsed) {
+        if (position < 0 || sentPosition < 0) return position < 0 && sentPosition < 0;
+        long since = state == PlaybackState.STATE_PLAYING ? elapsed - sentAt : 0;
+        return Math.abs(sentPosition + since - position) < 1000;
+    }
+
     private void publish(int newState) {
         state = newState;
         long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
@@ -522,19 +649,30 @@ public class RadioService extends MediaBrowserService {
                 | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                 | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH;
         // Length and position, for car screens and Bluetooth. Only while a timed song is on.
-        long now = System.currentTimeMillis();
-        long start = song == null ? 0
-                : markers.startedAt(song, SystemClock.elapsedRealtime(), now);
+        long now = ServerClock.now(), elapsed = SystemClock.elapsedRealtime();
+        long start = song == null ? 0 : markers.startedAt(song, elapsed, now);
+        // Worked out from two clocks, so it wavers a little.
+        if (Math.abs(start - sentStart) < 1000) start = sentStart;
         long position = song != null && (state == PlaybackState.STATE_PLAYING
                 || state == PlaybackState.STATE_BUFFERING)
                 ? song.position(now, start) : -1;
+        Bitmap image = image();
+        List<Object> details = Arrays.asList(station, title(), subtitle(), image, start,
+                song == null ? 0 : song.duration, position < 0);
+        boolean newDetails = !details.equals(sentDetails), stateChanged = state != sentState;
+        if (!newDetails && !stateChanged && expected(position, elapsed)) return;
+        sentState = state;
+        sentStart = start;
+        sentPosition = position;
+        sentAt = elapsed;
+        sentDetails = details;
         PlaybackState.Builder b = new PlaybackState.Builder()
                 .setActions(actions)
                 .setState(state, position < 0 ? PlaybackState.PLAYBACK_POSITION_UNKNOWN : position,
                         state == PlaybackState.STATE_PLAYING ? 1f : 0f);
         if (state == PlaybackState.STATE_ERROR) b.setErrorMessage("Can't connect to " + station.name);
         session.setPlaybackState(b.build());
-        session.setMetadata(new MediaMetadata.Builder()
+        if (newDetails) session.setMetadata(new MediaMetadata.Builder()
                 .putLong(KEY_START, start)
                 .putLong(KEY_DURATION, song == null ? 0 : song.duration)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, position < 0 ? -1 : song.duration)
@@ -543,11 +681,12 @@ public class RadioService extends MediaBrowserService {
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, subtitle())
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, station.name)
                 // Lock screen, notification, car apps and Bluetooth (AVRCP cover art).
-                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, image())
-                .putBitmap(MediaMetadata.METADATA_KEY_ART, image())
-                .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, image())
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, image)
+                .putBitmap(MediaMetadata.METADATA_KEY_ART, image)
+                .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, image)
                 .build());
-        if (state != PlaybackState.STATE_NONE && state != PlaybackState.STATE_STOPPED) {
+        if ((newDetails || stateChanged) && state != PlaybackState.STATE_NONE
+                && state != PlaybackState.STATE_STOPPED) {
             getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification());
         }
     }

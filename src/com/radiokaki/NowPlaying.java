@@ -58,7 +58,7 @@ final class NowPlaying {
 
     static NowPlaying fetch(String mount) throws Exception {
         List<NowPlaying> songs = fetch(mount, 1);
-        return onAir(songs, System.currentTimeMillis());
+        return onAir(songs, ServerClock.now());
     }
 
     /** The latest songs published for a station, newest first. */
@@ -69,6 +69,7 @@ final class NowPlaying {
         c.setConnectTimeout(8000);
         c.setReadTimeout(8000);
         try (InputStream in = c.getInputStream()) {
+            ServerClock.heard(c.getDate(), c.getHeaderFieldInt("Age", 0));
             return parseAll(in);
         } finally {
             c.disconnect();
