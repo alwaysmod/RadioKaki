@@ -1,12 +1,12 @@
 # RadioKaki
 
-A small Android player for Mediacorp's radio stations: station list, live streaming, the
+A small Android player for Singapore radio stations: station list, live streaming, the
 standard Android media notification, artist / song title, station logos and album art. Needs Android 8 or newer.
 
 RadioKaki works with [MediaKaki](https://github.com/alwaysmod/MediaKaki), a floating media widget
 for the Screenmate One, which can show what RadioKaki is playing and control it.
 
-This is an unofficial app, not affiliated with or endorsed by Mediacorp.
+This is an unofficial app, not affiliated with or endorsed by any radio station or broadcaster.
 
 <p align="center">
   <img src="docs/screenshot.png" width="360" alt="Now playing screen in portrait, with album art, song progress and playback controls">
@@ -38,11 +38,16 @@ starts up.
 
 | Language | Stations |
 | --- | --- |
-| English | 987FM, CLASS 95, GOLD 905, CNA938, Symphony 924, Indiego |
-| Chinese | YES 933, LOVE 972, CAPITAL 958 |
-| Malay | Warna 942, Ria 897 |
+| English | 987FM, CLASS 95, CNA938, GOLD 905, Indiego, Kiss92, Money FM 89.3, ONE FM 91.3, Power 98, Symphony 924 |
+| Chinese | 88.3Jia, 96.3 Hao FM, CAPITAL 958, LOVE 972, UFM100.3, YES 933 |
+| Malay | Ria 897, Warna 942 |
 | Tamil | Oli 968 |
 
+The list is in alphabetical order, and can be filtered by language or by broadcaster (Mediacorp,
+SPH Media or So Drama!).
+
+Programme names and pictures are not shown for 88.3Jia, 96.3 Hao FM, Kiss92, Money FM 89.3,
+ONE FM 91.3, Power 98 or UFM100.3.
 
 ## Album art over Bluetooth
 
@@ -88,6 +93,6 @@ Or copy the APK to the phone and open it.
 ## License
 
 The source code is under the [MIT License](LICENSE). The station names and logos belong to
-Mediacorp, and the MIT License does not cover them. Nor does it cover the fonts, which are modified
+their broadcasters, and the MIT License does not cover them. Nor does it cover the fonts, which are modified
 versions of Inter and Space Grotesk under the SIL Open Font License; see `assets/fonts/`. The album
 art in the screenshot belongs to its rights holders.

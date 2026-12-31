@@ -63,7 +63,8 @@ public class MainActivity extends Activity {
     private static final String BOOT = "startOnBoot";    // On unless switched off
     private static final String SAVED = "saved";        // Station ids
     private static final String ASKED_REOPEN = "askedReopen";
-    private static final String[] FILTERS = {"All", "Saved", "English", "Chinese", "Malay", "Tamil"};
+    private static final String[] FILTERS = {"All", "Saved", "English", "Chinese", "Malay", "Tamil",
+        "Mediacorp", "SPH Media", "So Drama!"};
     private static final int HOME = 0, NOW = 1, HISTORY = 2;
     private static final long CARDS_MS = 30_000;
     private static final long HISTORY_MS = 15_000;
@@ -584,7 +585,7 @@ public class MainActivity extends Activity {
         int shown = 0;
         for (int i = 0; i < cards.length; i++) {
             Station s = Station.ALL[i];
-            if (!filter.equals("All") && !filter.equals(s.language)
+            if (!filter.equals("All") && !filter.equals(s.language) && !filter.equals(s.group)
                     && !(filter.equals("Saved") && saved.contains(s.id))) continue;
             GridLayout.LayoutParams p = new GridLayout.LayoutParams(
                     GridLayout.spec(shown / columns, GridLayout.FILL),
@@ -1067,6 +1068,7 @@ public class MainActivity extends Activity {
             }
             // The song on air has its own card.
             if (NowPlaying.onAir(found, ServerClock.now()) != null) found.remove(0);
+            found.removeIf(NowPlaying::jingle);
             runOnUiThread(() -> {
                 if (!started || station != current()) return;
                 showHistory(found);

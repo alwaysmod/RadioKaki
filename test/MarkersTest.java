@@ -23,26 +23,51 @@ public class MarkersTest {
         // The first marker is the song already on when we tune in, not its start.
         m.heard("X - Alpha", null, 5_000);
         m.filter(a, 6_000);
-        check(m.startedAt(a, 6_000, 1_100_000) == 1_000_000, "tuned in mid-song: the feed's time");
+        check(m.startedAt(a, 6_000, 1_100_000) == 1_013_000, "tuned in mid-song: the usual lag");
 
         m.heard("X - Bravo", a, 100_000);
-        m.filter(b, 130_000);  // The feed answers late; the marker still sets the time.
-        check(m.startedAt(b, 130_000, 1_271_000) == 1_241_000, "timed from the marker");
+        m.filter(b, 113_000);  // The feed answers late; the marker still sets the time.
+        check(m.startedAt(b, 113_000, 1_224_000) == 1_211_000, "timed from the marker");
 
         // A song its marker does not name is taken to lag as much as the last one.
-        check(m.startedAt(c, 200_000, 1_500_000) == 1_441_000, "same lag");
+        check(m.startedAt(c, 200_000, 1_500_000) == 1_411_000, "same lag");
 
         m.tunedIn();
         m.heard("X - Charlie", b, 300_000);
         m.filter(c, 301_000);
-        check(m.startedAt(c, 301_000, 1_600_000) == 1_441_000, "reconnected mid-song");
+        check(m.startedAt(c, 301_000, 1_600_000) == 1_411_000, "reconnected mid-song");
 
-        m.reset();
-        check(m.startedAt(c, 400_000, 1_700_000) == 1_400_000, "another station");
+        m.reset(Markers.USUAL_LAG_MS);
+        check(m.startedAt(c, 400_000, 1_700_000) == 1_413_000, "another station");
+        m.reset(11_000);
+        check(m.startedAt(c, 400_000, 1_700_000) == 1_411_000, "back to one measured before");
+    }
+
+    /** Plays a song's start, {@code lag} behind the feed, and returns the lag then kept. */
+    private static long after(Markers m, String title, long start, long lag) throws Exception {
+        NowPlaying s = song(title, start);
+        m.heard("X - " + title, null, start + lag);  // The two clocks are the same here.
+        m.filter(s, start + lag);
+        check(m.startedAt(s, start + lag, start + lag) == start + lag, title + " from its marker");
+        m.startedAt(s, start + lag + 9_000, start + lag + 9_000);  // Asked again as it plays
+        return m.lag();
+    }
+
+    private static void oddLags() throws Exception {
+        Markers m = new Markers();
+        m.heard("JINGLE", null, 1);
+        check(after(m, "One", 1_000_000, 12_000) == 12_000, "measured");
+        check(after(m, "Two", 2_000_000, 29_000) == 12_000, "an odd one is left out");
+        check(after(m, "Three", 3_000_000, 14_000) == 14_000, "back to normal");
+        check(after(m, "Four", 4_000_000, 29_000) == 14_000, "odd again, but not in a row");
+        check(after(m, "Five", 5_000_000, 90_000) == 14_000, "odd in another way");
+        check(after(m, "Six", 6_000_000, 29_000) == 14_000, "and another");
+        check(after(m, "Seven", 7_000_000, 28_000) == 28_000, "twice in a row: the station's own");
     }
 
     public static void main(String[] args) throws Exception {
         timing();
+        oddLags();
         NowPlaying first = song("OB-LA-DI, OB-LA-DA", 1), next = song("银耳", 2);
         Markers m = new Markers();
 
@@ -70,7 +95,7 @@ public class MarkersTest {
 
         // The feed is ahead: its next song waits for the marker.
         NowPlaying early = song("Early Bird", 3);
-        m.reset();
+        m.reset(Markers.USUAL_LAG_MS);
         m.heard("Yisa Yu 郁可唯 - 银耳", null, 318_000);
         check(m.filter(next, 319_000) == next, "current song");
         check(m.filter(early, 320_000) == next, "held until heard");
@@ -90,7 +115,7 @@ public class MarkersTest {
         m.heard("JINGLE", unnamed, 400_000);
         m.failed();
         check(m.delay(10_000, null) != 2_500, "a failed check ends the quick ones");
-        m.reset();
+        m.reset(Markers.USUAL_LAG_MS);
         check(m.delay(10_000, null) == 10_000, "new station starts unproven");
         check(m.filter(unnamed, 500_000) == unnamed, "and holds nothing back");
         System.out.println("MarkersTest passed");

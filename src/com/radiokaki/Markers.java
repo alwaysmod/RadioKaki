@@ -14,6 +14,10 @@ final class Markers {
     private static final long HOLD_MS = 30_000;    // The longest a listed song waits for its marker
     private static final long HOLD_POLL_MS = 5_000;
     private static final long PROVEN_IDLE_MS = 30_000;
+    static final long USUAL_LAG_MS = 13_000;           // Until a station's own lag is measured
+    private static final long LEAST_LAG_MS = 5_000;    // Those outside these are odd: a song put
+    private static final long MOST_LAG_MS = 22_000;    // on late, or picked up again after a jingle
+    private static final long SAME_LAG_MS = 3_000;     // Markers only come every 2.7 seconds.
 
     private String marker = "";
     private long deadline;     // While checking, else 0
@@ -26,9 +30,12 @@ final class Markers {
     private boolean joining = true;  // The next marker is what was already on, not a start
     private long markerAt;           // When the marker was heard, or -1 if not at a start
     private long heardAt = -1;       // The same for the song in heard
-    private long lag;                // How far the audio runs behind the feed's start times
+    private boolean measured;        // Whether that has been used to work out the lag
+    private long lag = USUAL_LAG_MS; // How far the audio runs behind the feed's start times
+    private long oddLag;             // The last one measured, if it was odd, else 0
 
-    void reset() {
+    /** Another station, whose audio was last known to run {@code lag} behind the feed. */
+    void reset(long lag) {
         marker = "";
         deadline = 0;
         heard = null;
@@ -37,7 +44,9 @@ final class Markers {
         onAir = null;
         held = null;
         heardAt = -1;
-        lag = 0;
+        measured = false;
+        this.lag = lag;
+        oddLag = 0;
         tunedIn();
     }
 
@@ -54,10 +63,23 @@ final class Markers {
         if (song.start <= 0) return 0;
         if (heardAt >= 0 && key(song).equals(heard)) {
             long start = wall - (now - heardAt);
-            lag = start - song.start;
+            if (!measured) learn(start - song.start);
+            measured = true;
             return start;
         }
         return song.start + lag;
+    }
+
+    /** An odd lag only counts once the next song has it too. */
+    private void learn(long found) {
+        boolean odd = found < LEAST_LAG_MS || found > MOST_LAG_MS;
+        if (!odd || oddLag != 0 && Math.abs(found - oddLag) < SAME_LAG_MS) lag = found;
+        oddLag = odd ? found : 0;
+    }
+
+    /** How far the audio runs behind the feed, to give to {@link #reset} next time. */
+    long lag() {
+        return lag;
     }
 
     /** Takes a marker as it plays. Returns whether to ask the feed now. */
@@ -125,7 +147,10 @@ final class Markers {
     }
 
     private void confirm(NowPlaying song) {
-        if (!key(song).equals(heard)) heardAt = markerAt;
+        if (!key(song).equals(heard)) {
+            heardAt = markerAt;
+            measured = false;
+        }
         heard = key(song);
         held = null;
         if (heard.equals(ended)) ended = null;

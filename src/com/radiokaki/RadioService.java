@@ -60,6 +60,7 @@ public class RadioService extends MediaBrowserService {
     private static final String TAG = "RadioKaki";
     private static final String CHANNEL = "playback";
     private static final String ROOT = "root";
+    private static final String LAG = "lag.";  // Setting, followed by the station id
     static final String KEY_START = "com.radiokaki.START";
     static final String KEY_DURATION = "com.radiokaki.DURATION";
     private static final String ACTION_BLUETOOTH = "com.radiokaki.BLUETOOTH";  // Reconnect it
@@ -97,6 +98,7 @@ public class RadioService extends MediaBrowserService {
     private volatile int polls;  // Counts the song checks: only the latest one matters
     private NowPlaying song;
     private final Markers markers = new Markers();
+    private long savedLag = Markers.USUAL_LAG_MS;  // Of this station, for the next time it is picked
     private Bitmap art;    // Cover of the current song, or null
     private Bitmap logo;   // Of the current station
     private Show show;     // Programme on air as of the last gap between songs
@@ -323,7 +325,9 @@ public class RadioService extends MediaBrowserService {
         station = next;
         song = null;
         art = null;
-        markers.reset();
+        savedLag = getSharedPreferences(TAG, MODE_PRIVATE)
+                .getLong(LAG + next.id, Markers.USUAL_LAG_MS);
+        markers.reset(savedLag);
         show = null;
         showArt = null;
         logo = null;
@@ -651,6 +655,12 @@ public class RadioService extends MediaBrowserService {
         // Length and position, for car screens and Bluetooth. Only while a timed song is on.
         long now = ServerClock.now(), elapsed = SystemClock.elapsedRealtime();
         long start = song == null ? 0 : markers.startedAt(song, elapsed, now);
+        if (markers.lag() != savedLag) {
+            savedLag = markers.lag();
+            Log.i(TAG, station.id + " runs " + savedLag + " ms behind the feed");
+            getSharedPreferences(TAG, MODE_PRIVATE).edit()
+                    .putLong(LAG + station.id, savedLag).apply();
+        }
         // Worked out from two clocks, so it wavers a little.
         if (Math.abs(start - sentStart) < 1000) start = sentStart;
         long position = song != null && (state == PlaybackState.STATE_PLAYING

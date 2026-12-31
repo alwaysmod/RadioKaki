@@ -39,6 +39,11 @@ final class NowPlaying {
         return start <= 0 || duration <= 0 || now <= start + duration + GRACE_MS;
     }
 
+    /** A station's own jingle, as listed by the feeds that publish no song lengths. */
+    boolean jingle() {
+        return artist.isEmpty() && duration <= 0;
+    }
+
     /**
      * How far into the song the given time is, or -1 if the feed did not say when it started or
      * how long it runs. {@code from} is when it started as heard, which can be later than the
@@ -82,7 +87,8 @@ final class NowPlaying {
     }
 
     static NowPlaying onAir(List<NowPlaying> songs, long now) {
-        return songs.isEmpty() || !songs.get(0).current(now) ? null : songs.get(0);
+        return songs.isEmpty() || songs.get(0).jingle() || !songs.get(0).current(now)
+                ? null : songs.get(0);
     }
 
     static List<NowPlaying> parseAll(InputStream xml) throws Exception {

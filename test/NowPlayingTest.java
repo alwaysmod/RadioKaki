@@ -46,6 +46,11 @@ public class NowPlayingTest {
         check(ArtMatch.matches("{M) ADAKAH", "RALIFF", "Adakah", "Raliff"), "feed tag");
         check(ArtMatch.matches("MATTA", "YUVAN [+] SAM", "Matta", "Sam"), "Tamil credits");
         check(ArtMatch.matches("Savior", "Ro13ert", "savior", "Rol3ert"), "1 typed for l");
+        // Power 98 and 88.3Jia publish no song lengths, and list their jingles with no artist.
+        String jingle = "<nowplaying-info><property name=\"cue_time_start\"><![CDATA[1000000]]></property>"
+                + "<property name=\"cue_title\"><![CDATA[Power 98]]></property></nowplaying-info>";
+        check(parse(jingle, 1_001_000) == null, "a jingle is not a song");
+        check(parse(jingle + song, 1_001_000) == null, "nor does the song before it come back");
         System.out.println("parser and artwork tests passed");
 
         if (args.length > 0) {

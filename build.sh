@@ -30,6 +30,7 @@ java -cp build/obj/test com.radiokaki.ShowTest
 java -cp build/obj/test com.radiokaki.MarkersTest
 java -cp build/obj/test com.radiokaki.CoverBudgetTest
 java -cp build/obj/test com.radiokaki.ServerClockTest
+java -cp build/obj/test com.radiokaki.StationTest
 
 # R8, which is in d8.jar too, leaves out the library code that is not used.
 java -cp $T/d8.jar com.android.tools.r8.R8 --release --min-api 26 --lib $T/android.jar \
