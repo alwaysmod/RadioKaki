@@ -69,7 +69,11 @@ in `.toolchain/`, which is not part of the repository:
 | `adb` (only to install) | Android SDK platform-tools |
 
 Playback uses Media3 ExoPlayer, which `fetch-libs.sh` downloads into `.toolchain/libs/` on the
-first build.
+first build. R8, which is included in `d8.jar`, leaves unused library code out of the APK; its
+rules are in `proguard.pro`.
+
+The fonts in `assets/fonts/` are cut down to Latin letters with `trim-fonts.py`, which needs
+`fonttools`. You only need it to change the fonts.
 
 `release.keystore` is created on the first build and is not committed. Keep it, or the phone will
 refuse updates.
@@ -83,5 +87,6 @@ Or copy the APK to the phone and open it.
 ## License
 
 The source code is under the [MIT License](LICENSE). The station names and logos belong to
-Mediacorp, and the fonts have their own licenses; the MIT License does not cover them. The album
+Mediacorp, and the MIT License does not cover them. Nor does it cover the fonts, which are modified
+versions of Inter and Space Grotesk under the SIL Open Font License; see `assets/fonts/`. The album
 art in the screenshot belongs to its rights holders.
