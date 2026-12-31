@@ -9,7 +9,8 @@ for the Screenmate One, which can show what RadioKaki is playing and control it.
 This is an unofficial app, not affiliated with or endorsed by any radio station or broadcaster.
 
 <p align="center">
-  <img src="docs/screenshot.png" width="360" alt="Now playing screen in portrait, with album art, song progress and playback controls">
+  <img src="docs/home.png" width="586" alt="Main page in landscape, with the station list and 987FM playing">
+  <img src="docs/screenshot.png" width="234" alt="Now playing screen in portrait, with album art, song progress and playback controls">
 </p>
 
 ## Install
