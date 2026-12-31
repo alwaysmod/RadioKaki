@@ -43,6 +43,12 @@ background when the device starts up.
 | Tamil | Oli 968 |
 
 
+## Album art over Bluetooth
+
+RadioKaki gives Android the album art along with the song details, so it can show on a car or
+speaker over Bluetooth. Android does the sending: this needs a device that offers AVRCP 1.6 (on
+some it has to be chosen under Developer options) and a car or speaker that can display cover art.
+
 ## Reconnect Bluetooth
 
 The Bluetooth button on the main screen switches Bluetooth off and on, and carries on playing once the audio is back.
