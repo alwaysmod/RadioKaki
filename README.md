@@ -28,10 +28,11 @@ newer release, and tells you with a banner or a silent notification. You can als
 it to display over other apps. The first time, you also have to allow
 RadioKaki to install apps.
 
-## Auto Start
+## Auto-play
 
-Choose a station under **Auto Start** and it plays when you open RadioKaki. It also starts in the
-background when the device starts up.
+Choose a station under **Auto-play** and it plays when you open RadioKaki. With **Start on boot**
+on, which it is unless you switch it off, the station also starts in the background when the device
+starts up.
 
 ## Stations
 

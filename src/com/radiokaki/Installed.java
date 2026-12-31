@@ -6,7 +6,8 @@ import android.content.Intent;
 
 /**
  * Hears how an update went, and when the device has started. Autoplay then begins without opening
- * the screen; after an update from inside the app, the screen comes back too.
+ * the screen, unless starting on boot is switched off; after an update from inside the app, the
+ * screen comes back too.
  */
 public class Installed extends BroadcastReceiver {
     @Override
@@ -20,7 +21,7 @@ public class Installed extends BroadcastReceiver {
                 autoplay(context);
             }
         } else if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
-            autoplay(context);
+            if (MainActivity.bootStation(context) >= 0) autoplay(context);
         } else {
             Updater.of(context).result(intent);
         }

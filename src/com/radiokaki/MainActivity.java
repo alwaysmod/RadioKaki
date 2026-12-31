@@ -60,6 +60,7 @@ public class MainActivity extends Activity {
     private static final int BLUETOOTH = 1;  // Permission request
     private static final String PREFS = "settings";
     private static final String AUTOPLAY = "autoplay";  // Station id; absent when off.
+    private static final String BOOT = "startOnBoot";    // On unless switched off
     private static final String SAVED = "saved";        // Station ids
     private static final String ASKED_REOPEN = "askedReopen";
     private static final String[] FILTERS = {"All", "Saved", "English", "Chinese", "Malay", "Tamil"};
@@ -101,7 +102,7 @@ public class MainActivity extends Activity {
     private TextView check;
 
     // Home
-    private TextView autoplay;
+    private TextView autoplay, boot;
     private final SharedPreferences.OnSharedPreferenceChangeListener settings = (p, key) -> {
         if ("saved".equals(key)) {
             fillGrid();
@@ -389,19 +390,26 @@ public class MainActivity extends Activity {
         boolean wide = getResources().getConfiguration().screenWidthDp >= 700;
         LinearLayout buttons = wide ? header : ui.row();
         buttons.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-        autoplay = Ui.oneLine(ui.body(12, 600, Ui.ink(.65f)));
-        autoplay.setGravity(Gravity.CENTER);
-        autoplay.setMinHeight(ui.dp(44));
-        autoplay.setPadding(ui.dp(15), 0, ui.dp(15), 0);
-        autoplay.setBackground(ui.glass(15));
+        autoplay = setting();
         autoplay.setOnClickListener(v -> chooseAutoplay());
         buttons.addView(autoplay);
+        boot = setting();
+        boot.setOnClickListener(v -> {
+            prefs().edit().putBoolean(BOOT, !startsOnBoot(this)).apply();
+            showAutoplay();
+        });
+        if (wide) buttons.addView(boot, ui.margins(Ui.size(Ui.WRAP, Ui.WRAP), 8, 0, 0, 0));
         ImageButton bluetooth = ui.iconButton(R.drawable.ic_bluetooth, "Reconnect Bluetooth");
         bluetooth.setOnClickListener(v -> reconnectBluetooth());
         buttons.addView(bluetooth, ui.margins(Ui.size(ui.dp(44), ui.dp(44)), 8, 0, 0, 0));
         page.addView(header, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 18, 12, 18, wide ? 24 : 16));  // As MediaKaki.
         if (!wide) {
-            page.addView(buttons, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 18, 0, 18, 24));
+            // Not all of them would fit on one line.
+            LinearLayout lines = ui.column();
+            lines.setGravity(Gravity.END);
+            lines.addView(buttons, Ui.size(Ui.MATCH, Ui.WRAP));
+            lines.addView(boot, ui.margins(Ui.size(Ui.WRAP, Ui.WRAP), 0, 8, 0, 0));
+            page.addView(lines, ui.margins(Ui.size(Ui.MATCH, Ui.WRAP), 18, 0, 18, 24));
         }
 
         banner = new UpdateBanner(this, ui, updater, wide, this::allowInstalls,
@@ -456,6 +464,16 @@ public class MainActivity extends Activity {
         mini.setVisibility(View.GONE);
         page.addView(mini, Ui.size(Ui.MATCH, Ui.WRAP));
         return page;
+    }
+
+    /** A button in the header that shows a setting. */
+    private TextView setting() {
+        TextView t = Ui.oneLine(ui.body(12, 600, Ui.ink(.65f)));
+        t.setGravity(Gravity.CENTER);
+        t.setMinHeight(ui.dp(44));
+        t.setPadding(ui.dp(15), 0, ui.dp(15), 0);
+        t.setBackground(ui.glass(15));
+        return t;
     }
 
     /** The version, a way to look for a newer one, and the link to the source. */
@@ -1280,6 +1298,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** The index of the station to play when the device starts, or -1 for none. */
+    static int bootStation(Context context) {
+        return startsOnBoot(context) ? autoplayStation(context) : -1;
+    }
+
+    private static boolean startsOnBoot(Context context) {
+        return context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(BOOT, true);
+    }
+
     /** Updates, first asking once to be allowed to reopen afterwards. */
     private void update() {
         if (Settings.canDrawOverlays(this) || prefs().getBoolean(ASKED_REOPEN, false)) {
@@ -1308,7 +1335,9 @@ public class MainActivity extends Activity {
 
     private void showAutoplay() {
         int i = autoplayIndex();
-        autoplay.setText("Auto Start: " + (i < 0 ? "Off" : Station.ALL[i].name) + "  ▾");
+        autoplay.setText("Auto-play: " + (i < 0 ? "Off" : Station.ALL[i].name) + "  ▾");
+        boot.setText("Start on boot: " + (startsOnBoot(this) ? "On" : "Off"));
+        boot.setVisibility(i < 0 ? View.GONE : View.VISIBLE);
     }
 
     private void chooseAutoplay() {
@@ -1316,7 +1345,7 @@ public class MainActivity extends Activity {
         choices[0] = "Off";
         for (int i = 0; i < Station.ALL.length; i++) choices[i + 1] = Station.ALL[i].name;
         new AlertDialog.Builder(this)
-                .setTitle("Auto Start")
+                .setTitle("Auto-play")
                 .setSingleChoiceItems(choices, autoplayIndex() + 1, (dialog, which) -> {
                     prefs().edit()
                             .putString(AUTOPLAY, which == 0 ? "" : Station.ALL[which - 1].id)
