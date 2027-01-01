@@ -23,11 +23,11 @@ This is an unofficial app, not affiliated with or endorsed by any radio station 
 ## Updates
 
 RadioKaki asks GitHub once a day, when you open it or while a station plays, whether there is a
-newer release, and tells you with a banner or a silent notification. You can also use
+newer release, and tells you with a banner or a notification. You can also use
 **Check for updates** at the bottom of the station list. Nothing is downloaded until you tap
 **Update**, and Android asks you to confirm the install. RadioKaki reopens afterwards if you allow
-it to display over other apps. The first time, you also have to allow
-RadioKaki to install apps.
+it to display over other apps, and what was playing carries on. The first time, you also have to
+allow RadioKaki to install apps.
 
 ## Auto-play
 

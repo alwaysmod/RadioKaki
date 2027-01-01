@@ -12,7 +12,7 @@ import android.graphics.drawable.Icon;
 /** The notification that announces an update, and its "Later" button. */
 public class Notice extends BroadcastReceiver {
     private static final int UPDATE_ID = 2;  // 1 is playback.
-    private static final String UPDATES = "updates";
+    private static final String UPDATES = "releases";
     private static final String LATER = "com.radiokaki.LATER";
 
     @Override
@@ -20,15 +20,15 @@ public class Notice extends BroadcastReceiver {
         if (LATER.equals(intent.getAction())) Updater.of(context).later();
     }
 
-    /** Pops up once, without a sound, and stays in the shade. False if it may not be shown. */
+    /** Pops up once, with a sound, and stays in the shade. False if it may not be shown. */
     static boolean postUpdate(Context context, String version) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled()) return false;
         // High importance is what makes it pop up.
         NotificationChannel channel = new NotificationChannel(UPDATES, "Updates",
                 NotificationManager.IMPORTANCE_HIGH);
-        channel.setSound(null, null);
-        channel.enableVibration(false);
+        // A channel's sound is fixed once it is made, so the silent one has to go.
+        manager.deleteNotificationChannel("updates");
         manager.createNotificationChannel(channel);
         Icon icon = Icon.createWithResource(context, R.drawable.ic_radio);
         manager.notify(UPDATE_ID, new Notification.Builder(context, UPDATES)

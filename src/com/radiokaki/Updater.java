@@ -270,6 +270,7 @@ final class Updater {
                 copy(in, out);
                 s.fsync(out);
             }
+            RadioService.rememberForUpdate(context);
             // The system adds the result to the intent, so it has to be mutable.
             s.commit(PendingIntent.getBroadcast(context, id,
                     new Intent(context, Installed.class),

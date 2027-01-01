@@ -68,6 +68,9 @@ public class RadioService extends MediaBrowserService {
     private static final String KEY_SECRET = "com.radiokaki.SECRET";
     private static final String SECRET = UUID.randomUUID().toString();
     static final String ACTION_AUTOPLAY = "com.radiokaki.AUTOPLAY";
+    static final String ACTION_RESUME = "com.radiokaki.RESUME";  // After an update.
+    private static final String PLAYING = "playing";
+    private static String playing = "";  // The station wanted on, or "" for none.
     private static final String ACTION_TOGGLE = "com.radiokaki.TOGGLE";
     private static final String ACTION_NEXT = "com.radiokaki.NEXT";
     private static final String ACTION_PREVIOUS = "com.radiokaki.PREVIOUS";
@@ -187,6 +190,9 @@ public class RadioService extends MediaBrowserService {
             if (SECRET.equals(intent.getStringExtra(KEY_SECRET))) reconnectBluetooth();
         } else if (ACTION_AUTOPLAY.equals(action)) {
             int i = MainActivity.autoplayStation(this);
+            if (i >= 0 && !isActive()) play(Station.ALL[i]);
+        } else if (ACTION_RESUME.equals(action)) {
+            int i = Station.indexOf(wasPlaying(this));
             if (i >= 0 && !isActive()) play(Station.ALL[i]);
         } else if (Intent.ACTION_MEDIA_BUTTON.equals(action)) {
             KeyEvent key = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
@@ -646,8 +652,29 @@ public class RadioService extends MediaBrowserService {
         return Math.abs(sentPosition + since - position) < 1000;
     }
 
+    /**
+     * Notes what is on, for an update to carry on with. A station cut off by a call or by the
+     * network counts. Not NONE: a new service starts there, before an update has been answered.
+     */
+    private void remember() {
+        if (state == PlaybackState.STATE_NONE) return;
+        playing = isActive() || resumeOnFocusGain || waitUntil != 0 ? station.id : "";
+        getSharedPreferences(TAG, MODE_PRIVATE).edit().putString(PLAYING, playing).apply();
+    }
+
+    /** Before an install: what this process has on, whatever an earlier one left noted. */
+    static void rememberForUpdate(Context context) {
+        context.getSharedPreferences(TAG, MODE_PRIVATE).edit().putString(PLAYING, playing).commit();
+    }
+
+    /** A station id, "" if nothing was on, or null if the version before did not say. */
+    static String wasPlaying(Context context) {
+        return context.getSharedPreferences(TAG, MODE_PRIVATE).getString(PLAYING, null);
+    }
+
     private void publish(int newState) {
         state = newState;
+        remember();
         long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
                 | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
                 | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
