@@ -1,10 +1,8 @@
 # RadioKaki
 
-A small Android player for Singapore radio stations: station list, live streaming, the
-standard Android media notification, artist / song title, station logos and album art. Needs Android 8 or newer.
+A small lightweight Android player for Singapore radio stations that supports live streaming with artist / song title, station logos and album art. Made for the Screenmate One; it runs on Android 8 or newer
 
-RadioKaki works with [MediaKaki](https://github.com/alwaysmod/MediaKaki), a floating media widget
-for the Screenmate One, which can show what RadioKaki is playing and control it.
+RadioKaki works with [MediaKaki](https://github.com/alwaysmod/MediaKaki), a floating media widget for the Screenmate One.
 
 This is an unofficial app, not affiliated with or endorsed by any radio station or broadcaster.
 
@@ -22,18 +20,13 @@ This is an unofficial app, not affiliated with or endorsed by any radio station 
 
 ## Updates
 
-RadioKaki asks GitHub once a day, when you open it or while a station plays, whether there is a
-newer release, and tells you with a banner or a notification. You can also use
-**Check for updates** at the bottom of the station list. Nothing is downloaded until you tap
-**Update**, and Android asks you to confirm the install. RadioKaki reopens afterwards if you allow
-it to display over other apps, and what was playing carries on. The first time, you also have to
-allow RadioKaki to install apps.
+RadioKaki checks with this GitHub repo once a day for updates on newer releases. 
 
 ## Auto-play
 
-Choose a station under **Auto-play** and it plays when you open RadioKaki. With **Start on boot**
-on, which it is unless you switch it off, the station also starts in the background when the device
-starts up.
+Choose a station under **Auto-play** and it plays when you open RadioKaki.
+
+With **Start on boot** enabled, the station also starts in the background when the device starts up.
 
 ## Stations
 
@@ -44,12 +37,6 @@ starts up.
 | Malay | Ria 897, Warna 942 |
 | Tamil | Oli 968 |
 
-The list is in alphabetical order, and can be filtered by language or by broadcaster (Mediacorp,
-SPH Media or So Drama!).
-
-Programme names and pictures are not shown for 88.3Jia, 96.3 Hao FM, Kiss92, Money FM 89.3,
-ONE FM 91.3, Power 98 or UFM100.3.
-
 ## Album art over Bluetooth
 
 RadioKaki gives Android the album art along with the song details, so it can show on a car or
@@ -58,7 +45,7 @@ some it has to be chosen under Developer options) and a car or speaker that can 
 
 ## Reconnect Bluetooth
 
-The Bluetooth button on the main screen switches Bluetooth off and on, and carries on playing once the audio is back.
+The Bluetooth button on the main screen toggles Bluetooth off and on.
 
 ## Build
 
