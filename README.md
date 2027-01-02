@@ -18,7 +18,7 @@ This is an unofficial app, not affiliated with or endorsed by any radio station 
 2. Open the downloaded file. If Android asks, allow your browser to install unknown apps.
 3. Open RadioKaki and pick a station.
 
-## Updates
+## OTA Updates
 
 RadioKaki checks with this GitHub repo once a day for updates on newer releases. 
 
