@@ -35,7 +35,7 @@ java -cp build/obj/test com.radiokaki.StationTest
 # R8, which is in d8.jar too, leaves out the library code that is not used.
 java -cp $T/d8.jar com.android.tools.r8.R8 --release --min-api 26 --lib $T/android.jar \
     --pg-conf proguard.pro --pg-conf build/obj/manifest.pro \
-    --pg-map-output build/mapping.txt \
+    --pg-map-output mapping.txt \
     --output build/obj/dex $(find build/obj/classes -name '*.class') $T/libs/*.jar
 (cd build/obj && python3 -c 'import zipfile; zipfile.ZipFile("unaligned.apk","a",zipfile.ZIP_DEFLATED).write("dex/classes.dex","classes.dex")')
 $T/zipalign -f 4 build/obj/unaligned.apk build/obj/aligned.apk
