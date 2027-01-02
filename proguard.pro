@@ -2,9 +2,12 @@
 # manifest are kept by the rules aapt2 writes. Media3's own rules only concern add-ons that are
 # not used here.
 
-# Readable names and line numbers in crash logs, for some 30 KB.
--dontobfuscate
+# Short names. build/mapping.txt turns those in a crash log back into the real ones: keep the one
+# of each release.
+-repackageclasses
+-allowaccessmodification
 -keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
 # Only used by the compiler, or by parts of Media3 that are not used here.
 -dontwarn com.google.errorprone.annotations.**

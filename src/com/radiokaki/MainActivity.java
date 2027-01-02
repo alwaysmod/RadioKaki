@@ -48,6 +48,7 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -104,12 +105,6 @@ public class MainActivity extends Activity {
 
     // Home
     private TextView autoplay, boot;
-    private final SharedPreferences.OnSharedPreferenceChangeListener settings = (p, key) -> {
-        if ("saved".equals(key)) {
-            fillGrid();
-            render();
-        }
-    };
     private final List<TextView> chips = new ArrayList<>();
     private Ui.Cover heroArt;
     private TextView heroBadge, heroName, heroMeta, heroSong;
@@ -151,7 +146,10 @@ public class MainActivity extends Activity {
         }
 
         @Override public void onMetadataChanged(MediaMetadata now) {
+            String before = onAirTitle();
             metadata = now;
+            // The song before has just become an earlier one.
+            if (screen != HOME && !Objects.equals(before, onAirTitle())) pollHistory();
             render();
         }
     };
@@ -176,6 +174,7 @@ public class MainActivity extends Activity {
         if (saved != null) {
             screen = saved.getInt("screen", HOME);
             filter = saved.getString("filter", "All");
+            updateOnReturn = saved.getBoolean("updateOnReturn");
         }
 
         Ui.Backdrop root = backdrop = new Ui.Backdrop(this);
@@ -281,6 +280,7 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putInt("screen", screen);
         out.putString("filter", filter);
+        out.putBoolean("updateOnReturn", updateOnReturn);
     }
 
     @Override
@@ -292,7 +292,6 @@ public class MainActivity extends Activity {
         updater.visible(screen == HOME);
         updater.check(false);
         showUpdate();
-        prefs().registerOnSharedPreferenceChangeListener(settings);
         fillGrid();
         tick.run();
         pollCards();  // The song list waits for the connection, which tells the station.
@@ -303,7 +302,6 @@ public class MainActivity extends Activity {
         started = false;
         updater.visible(false);
         updater.listen(null);
-        prefs().unregisterOnSharedPreferenceChangeListener(settings);
         main.removeCallbacksAndMessages(null);
         MediaController c = getMediaController();
         if (c != null) c.unregisterCallback(updates);
@@ -1032,11 +1030,13 @@ public class MainActivity extends Activity {
                     try {
                         song = NowPlaying.fetch(Station.ALL[index].nowPlaying);
                     } catch (Exception e) {
-                        return;  // Keep showing what we had.
+                        // Keep showing what we had, until that is over.
+                        runOnUiThread(() -> renderCard(index));
+                        return;
                     }
                     runOnUiThread(() -> {
                         songs[index] = song;
-                        if (started) renderCards();
+                        renderCard(index);
                     });
                 });
             }
@@ -1057,7 +1057,7 @@ public class MainActivity extends Activity {
         network.execute(() -> {
             List<NowPlaying> found;
             try {
-                found = new ArrayList<>(NowPlaying.fetch(station.nowPlaying, HISTORY_COUNT));
+                found = NowPlaying.fetch(station.nowPlaying, HISTORY_COUNT);
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (started && station == current() && history.getChildCount() < 2) {
@@ -1066,13 +1066,14 @@ public class MainActivity extends Activity {
                 });
                 return;
             }
-            // The song on air has its own card.
-            if (NowPlaying.onAir(found, ServerClock.now()) != null) found.remove(0);
-            found.removeIf(NowPlaying::jingle);
             runOnUiThread(() -> {
                 if (!started || station != current()) return;
-                showHistory(found);
-                showLastPlayed(station, found.isEmpty() ? null : found.get(0));
+                // The song on air has its own card.
+                String title = onAirTitle();
+                List<NowPlaying> earlier = NowPlaying.earlier(found, title, title == null ? null
+                        : metadata.getString(MediaMetadata.METADATA_KEY_ARTIST), ServerClock.now());
+                showHistory(earlier);
+                showLastPlayed(station, earlier.isEmpty() ? null : earlier.get(0));
             });
         });
         main.postDelayed(pollHistory, HISTORY_MS);
@@ -1085,6 +1086,13 @@ public class MainActivity extends Activity {
         int i = m == null ? -1
                 : Station.indexOf(m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID));
         return Station.ALL[Math.max(0, i)];
+    }
+
+    /** The title of the song being heard, or null if there is none. */
+    private String onAirTitle() {
+        return metadata == null || !isActive(state())
+                || metadata.getLong(RadioService.KEY_START) <= 0
+                ? null : metadata.getString(MediaMetadata.METADATA_KEY_TITLE);
     }
 
     private int state() {
@@ -1201,10 +1209,15 @@ public class MainActivity extends Activity {
                 cards[i].setBackground(ui.ripple(on ? ui.box(0x1422D3EE, 0x9922D3EE, 22)
                         : ui.box(0x0DFFFFFF, 0x17FFFFFF, 22), 22));
             }
-            NowPlaying song = songs[i];
-            cardSongs[i].setText(song == null || !song.current(ServerClock.now())
-                    ? "Live radio" : song.title + " — " + song.artist);
+            renderCard(i);
         }
+    }
+
+    /** The song on a station's card. */
+    private void renderCard(int i) {
+        NowPlaying song = songs[i];
+        cardSongs[i].setText(song == null || !song.current(ServerClock.now())
+                ? "Live radio" : song.title + " — " + song.artist);
     }
 
     /** Position within the song, from the times the station publishes. */

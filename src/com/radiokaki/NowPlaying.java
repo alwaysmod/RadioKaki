@@ -91,6 +91,24 @@ final class NowPlaying {
                 ? null : songs.get(0);
     }
 
+    /**
+     * The songs before the one on air, newest first. The feed is often ahead of the audio, so the
+     * song being heard, if known, is what counts; else {@code title} is null.
+     */
+    static List<NowPlaying> earlier(List<NowPlaying> songs, String title, String artist,
+            long now) {
+        int from = onAir(songs, now) == null ? 0 : 1;
+        for (int i = 0; title != null && i < songs.size(); i++) {
+            if (songs.get(i).title.equals(title) && songs.get(i).artist.equals(artist)) {
+                from = i + 1;
+                break;
+            }
+        }
+        List<NowPlaying> earlier = new ArrayList<>(songs.subList(from, songs.size()));
+        earlier.removeIf(NowPlaying::jingle);
+        return earlier;
+    }
+
     static List<NowPlaying> parseAll(InputStream xml) throws Exception {
         NodeList entries = DocumentBuilderFactory.newInstance().newDocumentBuilder()
                 .parse(xml).getElementsByTagName("nowplaying-info");

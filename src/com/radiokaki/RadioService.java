@@ -33,6 +33,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.service.media.MediaBrowserService;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -41,8 +42,16 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.Renderer;
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.metadata.MetadataRenderer;
+import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.metadata.icy.IcyInfo;
+import androidx.media3.extractor.ts.AdtsExtractor;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -95,6 +104,7 @@ public class RadioService extends MediaBrowserService {
 
     private MediaSession session;
     private AudioManager audio;
+    private PowerManager.WakeLock awake;  // Held between tries to reconnect
     private AudioFocusRequest focus;
     private ExoPlayer player;
     private Station station = Station.ALL[0];
@@ -125,6 +135,9 @@ public class RadioService extends MediaBrowserService {
     public void onCreate() {
         super.onCreate();
         audio = getSystemService(AudioManager.class);
+        awake = getSystemService(PowerManager.class)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RadioKaki:reconnect");
+        awake.setReferenceCounted(false);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -154,14 +167,8 @@ public class RadioService extends MediaBrowserService {
 
             @Override
             public void onPlayFromSearch(String query, Bundle extras) {
-                String wanted = squash(query);
-                for (Station s : Station.ALL) {
-                    if (!wanted.isEmpty() && squash(s.name).contains(wanted)) {
-                        play(s);
-                        return;
-                    }
-                }
-                play(station);
+                Station found = Station.find(query);
+                play(found == null ? station : found);
             }
         });
         session.setSessionActivity(openApp());
@@ -368,7 +375,15 @@ public class RadioService extends MediaBrowserService {
     private void connect() {
         releasePlayer();
         markers.tunedIn();
-        ExoPlayer p = new ExoPlayer.Builder(this).build();
+        // Only what these streams need, AAC audio and its markers. The builder's defaults would put
+        // every other format, video and subtitles in the APK.
+        ExoPlayer p = new ExoPlayer.Builder(this,
+                (handler, video, sound, text, metadata) -> new Renderer[] {
+                    new MediaCodecAudioRenderer(this, MediaCodecSelector.DEFAULT, handler, sound),
+                    new MetadataRenderer(metadata, handler.getLooper())
+                },
+                new ProgressiveMediaSource.Factory(new DefaultHttpDataSource.Factory(),
+                        () -> new Extractor[] {new AdtsExtractor()})).build();
         player = p;
         // Audio focus is handled by this service, not the player.
         p.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
@@ -417,7 +432,10 @@ public class RadioService extends MediaBrowserService {
         watchNetwork();
         if (retries++ < MAX_RETRIES) {
             publish(PlaybackState.STATE_BUFFERING);
-            main.postDelayed(retry, RETRY_MS * Math.min(retries, 5));
+            long delay = RETRY_MS * Math.min(retries, 5);
+            // The timer stands still while the device sleeps. The next player keeps it awake itself.
+            awake.acquire(delay + 2_000);
+            main.postDelayed(retry, delay);
         } else {
             // Audio focus and the headphone check stay, to know if playing is still wanted.
             main.removeCallbacks(poll);
@@ -430,6 +448,7 @@ public class RadioService extends MediaBrowserService {
     private void stopWaiting() {
         release();
         abandonAudio();
+        remember();
     }
 
     // Set while the network is watched: whether it works, and which it is.
@@ -484,7 +503,10 @@ public class RadioService extends MediaBrowserService {
         resumeOnFocusGain = false;  // Even if already silent, e.g. paused during a call.
         resumeAfterBluetooth = false;
         if (!isActive() && waitUntil == 0) {
-            if (holding) abandonAudio();
+            if (holding) {
+                abandonAudio();
+                remember();
+            }
             return;
         }
         release();
@@ -511,6 +533,7 @@ public class RadioService extends MediaBrowserService {
         waitUntil = 0;
         unwatchNetwork();
         releasePlayer();
+        if (awake.isHeld()) awake.release();
         if (noisyRegistered) {
             unregisterReceiver(noisy);
             noisyRegistered = false;
@@ -771,9 +794,5 @@ public class RadioService extends MediaBrowserService {
     private PendingIntent openApp() {
         return PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE);
-    }
-
-    private static String squash(String s) {
-        return s == null ? "" : s.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
     }
 }

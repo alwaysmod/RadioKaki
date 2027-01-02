@@ -4,7 +4,7 @@
     ./trim-fonts.py Inter.ttf assets/fonts/inter.ttf opsz=14 wght=400:800
     ./trim-fonts.py SpaceGrotesk.ttf assets/fonts/space.ttf wght=700
 
-Keeps Latin letters and punctuation; Android's own fonts cover everything else.
+Keeps Western and Central European letters and punctuation; Android's own fonts cover everything else.
 """
 import io
 import sys
@@ -14,7 +14,7 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
 source, target, *axes = sys.argv[1:]
-keep = [*range(0x20, 0x250), *range(0x1E00, 0x1F00), *range(0x2000, 0x2070),
+keep = [*range(0x20, 0x180), *range(0x2000, 0x2070),
         *range(0x20A0, 0x20C0), 0x2122, *range(0x2190, 0x2194), 0x2212, 0x25BE]
 limits = {}
 for axis in axes:
@@ -31,4 +31,7 @@ subsetter.populate(unicodes=keep)
 subsetter.subset(font)
 trimmed = io.BytesIO()
 font.save(trimmed)
-instancer.instantiateVariableFont(TTFont(trimmed), limits).save(target)
+font = TTFont(trimmed)
+if limits:  # A font with a fixed weight has no axes.
+    font = instancer.instantiateVariableFont(font, limits)
+font.save(target)

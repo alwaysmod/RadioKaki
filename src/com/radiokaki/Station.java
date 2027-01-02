@@ -1,5 +1,7 @@
 package com.radiokaki;
 
+import java.util.Locale;
+
 /** A station streamed through StreamTheWorld. */
 final class Station {
     final String id;          // Stream mount name
@@ -67,6 +69,26 @@ final class Station {
         new Station("YES933AAC", "YES 933", "YES933", "logo_yes933",
                 "Chinese", "Pop", "Mediacorp"),
     };
+
+    /** The station a spoken search means, with or without its "FM", or null. */
+    static Station find(String query) {
+        String wanted = squash(query);
+        if (wanted.isEmpty()) return null;
+        for (Station s : ALL) {
+            if (squash(s.name).contains(wanted)) return s;
+        }
+        wanted = wanted.replace("fm", "");
+        if (wanted.isEmpty()) return null;
+        for (Station s : ALL) {
+            String name = squash(s.name).replace("fm", "");
+            if (name.contains(wanted) || wanted.contains(name)) return s;
+        }
+        return null;
+    }
+
+    private static String squash(String s) {
+        return s == null ? "" : s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+    }
 
     static int indexOf(String id) {
         for (int i = 0; i < ALL.length; i++) {

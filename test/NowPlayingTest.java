@@ -51,6 +51,15 @@ public class NowPlayingTest {
                 + "<property name=\"cue_title\"><![CDATA[Power 98]]></property></nowplaying-info>";
         check(parse(jingle, 1_001_000) == null, "a jingle is not a song");
         check(parse(jingle + song, 1_001_000) == null, "nor does the song before it come back");
+        // The feed already lists the next song while this one is still heard.
+        java.util.List<NowPlaying> ahead = NowPlaying.parseAll(new ByteArrayInputStream(("<l>"
+                + song.replace("年度总结 ", "Next").replace("1000000", "1200000") + song
+                + song.replace("年度总结 ", "Before") + "</l>").getBytes("UTF-8")));
+        check(NowPlaying.earlier(ahead, "年度总结", "Jess Lee 李佳薇", 1_203_000).get(0).title
+                .equals("Before"), "the song heard is not an earlier one");
+        check(NowPlaying.earlier(ahead, null, null, 1_203_000).get(0).title.equals("年度总结"),
+                "earlier songs while nothing plays");
+        check(NowPlaying.earlier(ahead, "Gone", "", 1_500_000).size() == 3, "all are over");
         System.out.println("parser and artwork tests passed");
 
         if (args.length > 0) {
